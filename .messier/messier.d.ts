@@ -1,4 +1,4 @@
-// Messier 0.8.0: types of the 'messier' module scripts import from. Written by the Messier editor; it's
+// Messier 0.9.0: types of the 'messier' module scripts import from. Written by the Messier editor; it's
 // replaced when the project opens in a different version, so don't edit it.
 
 declare module "messier/engine/math" {
@@ -39,6 +39,8 @@ declare module "messier/engine/math" {
         multiply(a: Readonly<Quat>, b: Readonly<Quat>): Quat;
         normalize(q: Readonly<Quat>): Quat;
         invert(q: Readonly<Quat>): Quat;
+        /** Spherical interpolation from a (t = 0) to b (t = 1), the shorter way around. Both should be unit length. */
+        slerp(a: Readonly<Quat>, b: Readonly<Quat>, t: number): Quat;
         fromAxisAngle(axis: Readonly<Vec3>, rad: number): Quat;
         /** Euler angles in degrees, XYZ order (rotation matrix = Rx * Ry * Rz). */
         fromEulerDeg(x: number, y: number, z: number): Quat;
@@ -90,132 +92,6 @@ declare module "messier/engine/math" {
     export function rgbToHex(c: Readonly<Vec3>): string;
     export function hsvToRgb(h: number, s: number, v: number): Vec3;
 }
-declare module "messier/engine/mesh" {
-    import { type Vec3 } from "messier/engine/math";
-    /** Floats per vertex: position(3) + normal(3) + uv(2). */
-    export const VERTEX_STRIDE_FLOATS = 8;
-    export const VERTEX_STRIDE_BYTES: number;
-    /**
-     * Where a mesh or texture came from, so a saved scene can point at it instead
-     * of embedding vertex data: a procedural primitive with its generator
-     * arguments, or the n-th resource of an imported asset (see tagAssetResources).
-     */
-    export type ResourceRef = {
-        primitive: string;
-        args: number[];
-    } | {
-        asset: string;
-        index: number;
-    };
-    export interface MeshGPU {
-        vertexBuffer: GPUBuffer;
-        indexBuffer: GPUBuffer;
-    }
-    /**
-     * Indexed triangle mesh with interleaved vertices. CPU data is kept so the
-     * editor can raycast against triangles; GPU buffers are created lazily by the
-     * renderer on first draw.
-     */
-    export class Mesh {
-        name: string;
-        vertices: Float32Array<ArrayBuffer>;
-        indices: Uint32Array<ArrayBuffer>;
-        boundsMin: Vec3;
-        boundsMax: Vec3;
-        gpu: MeshGPU | null;
-        /** Source of this mesh, or null when it can't be saved (built by code at runtime). */
-        ref: ResourceRef | null;
-        constructor(name: string, vertices: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>);
-        get vertexCount(): number;
-        get triangleCount(): number;
-        static fromArrays(name: string, positions: ArrayLike<number>, normals: ArrayLike<number> | null, uvs: ArrayLike<number> | null, indices: ArrayLike<number> | null): Mesh;
-        computeBounds(): void;
-        /** Flips triangles whose geometric normal disagrees with their vertex normals. */
-        fixWinding(): this;
-        destroy(): void;
-    }
-    /** Area-weighted smooth vertex normals. */
-    export function computeNormals(positions: ArrayLike<number>, indices: ArrayLike<number>): Float32Array;
-}
-declare module "messier/engine/material" {
-    import type { Vec3, Vec4 } from "messier/engine/math";
-    import type { ResourceRef } from "messier/engine/mesh";
-    /**
-     * An image uploaded with a full mip chain: as an sRGB texture for colors (base color, emissive), and as a linear one
-     * for data (normals, metallic-roughness, occlusion). Each copy is made the first time a slot of that kind uses it.
-     */
-    export class Texture {
-        readonly source: ImageBitmap;
-        readonly name: string;
-        gpu: GPUTexture | null;
-        gpuLinear: GPUTexture | null;
-        /** Source of the image (set when its asset is tagged), or null when it can't be saved. */
-        ref: ResourceRef | null;
-        constructor(source: ImageBitmap, name?: string);
-        static fromBlob(blob: Blob, name?: string): Promise<Texture>;
-        destroy(): void;
-    }
-    export interface MaterialGPU {
-        uniformBuffer: GPUBuffer;
-        bindGroup: GPUBindGroup;
-        /** The textures `bindGroup` was made with, in TEXTURE_SLOTS order. */
-        boundTextures: (Texture | null)[];
-    }
-    /** A material's texture fields, in bind-group order. */
-    export const TEXTURE_SLOTS: readonly ["baseColorTexture", "normalTexture", "metallicRoughnessTexture", "occlusionTexture", "emissiveTexture"];
-    export type TextureSlot = (typeof TEXTURE_SLOTS)[number];
-    /** Slots whose textures hold data rather than colors, so they're sampled without sRGB decoding. */
-    export const LINEAR_TEXTURE_SLOTS: ReadonlySet<TextureSlot>;
-    /**
-     * How a material's pixels meet what's behind them. `opaque` covers it (with `alphaCutoff`, in a cut-out). `alpha`
-     * mixes by the base color's alpha (glass, smoke); `additive` adds on top, scaled by alpha (fire, beams). Blended
-     * materials are drawn after everything opaque, sorted back to front, don't write depth and cast no shadows.
-     */
-    export type BlendMode = 'opaque' | 'alpha' | 'additive';
-    export const BLEND_MODES: readonly BlendMode[];
-    /** Fields saved with a scene (textures are saved separately, as refs). Keep in sync with clone(). */
-    export const MATERIAL_FIELDS: readonly ["name", "baseColor", "metallic", "roughness", "emissive", "emissiveStrength", "normalScale", "occlusionStrength", "alphaCutoff", "doubleSided", "unlit", "blend"];
-    /** Metallic-roughness PBR material (glTF 2.0 compatible subset). All colors are linear. */
-    export class Material {
-        name: string;
-        baseColor: Vec4;
-        metallic: number;
-        roughness: number;
-        emissive: Vec3;
-        emissiveStrength: number;
-        /** Multiplies baseColor (sRGB, alpha included). */
-        baseColorTexture: Texture | null;
-        /** Tangent-space normal map (glTF convention: +Y up in the image). Tangents come from the UVs per pixel. */
-        normalTexture: Texture | null;
-        /** Scales the normal map's X and Y. */
-        normalScale: number;
-        /** Linear: G is roughness and B is metallic (glTF packing), multiplying the factors. */
-        metallicRoughnessTexture: Texture | null;
-        /** Linear: R is ambient occlusion. Often the same image as metallicRoughnessTexture (ORM). */
-        occlusionTexture: Texture | null;
-        /** How much the occlusion texture darkens ambient light (0 = none, 1 = fully). */
-        occlusionStrength: number;
-        /** Multiplies emissive × emissiveStrength (sRGB). */
-        emissiveTexture: Texture | null;
-        /** Fragments with alpha below this are discarded. 0 disables alpha testing. */
-        alphaCutoff: number;
-        doubleSided: boolean;
-        /** Skips lighting entirely; outputs base color + emissive. */
-        unlit: boolean;
-        /** See BlendMode. Anything but `opaque` makes the base color's alpha the opacity. */
-        blend: BlendMode;
-        gpu: MaterialGPU | null;
-        constructor(name?: string, init?: Partial<Pick<Material, 'baseColor' | 'metallic' | 'roughness' | 'emissive' | 'emissiveStrength' | 'unlit' | 'doubleSided' | 'blend'>>);
-        clone(): Material;
-    }
-    /**
-     * A number that's equal for materials that draw the same (see materialsEqual). Different materials can collide, so
-     * confirm a match with materialsEqual.
-     */
-    export function materialHash(m: Material): number;
-    /** Whether two materials draw the same: every field but the name, and the same textures. The renderer batches these. */
-    export function materialsEqual(a: Material, b: Material): boolean;
-}
 declare module "messier/engine/transform" {
     import { type Mat4, type Quat, type Vec3 } from "messier/engine/math";
     import type { GameObject } from "messier/engine/scene";
@@ -235,6 +111,8 @@ declare module "messier/engine/transform" {
      * 10 local values with the baked copy, so they work as well as assignments.
      */
     export class Transform {
+        /** Bumped whenever any transform changes parent, so caches of resolved paths (skin joints) know to look again. */
+        static _hierarchyVersion: number;
         readonly gameObject: GameObject;
         private _position;
         private _rotation;
@@ -316,17 +194,217 @@ declare module "messier/engine/transform" {
         inverseTransformDirection(d: Readonly<Vec3>, out?: Vec3): Vec3;
     }
 }
+declare module "messier/engine/signal" {
+    type Listener<Args extends unknown[]> = (...args: Args) => void;
+    export class Signal<Args extends unknown[] = []> {
+        private _slots;
+        private _emitting;
+        private _holes;
+        /**
+         * Calls `fn` on every emit until disconnected. With an `owner` (usually a component), the connection is dropped
+         * automatically when the owner is destroyed. Returns a function that disconnects this connection.
+         */
+        connect(fn: Listener<Args>, owner?: object): () => void;
+        /** Like connect(), but disconnects after the first call. */
+        once(fn: Listener<Args>, owner?: object): () => void;
+        /** Removes every connection of `fn`. Returns whether there was one. */
+        disconnect(fn: Listener<Args>): boolean;
+        /** Removes every connection. */
+        disconnectAll(): void;
+        isConnected(fn: Listener<Args>): boolean;
+        get connectionCount(): number;
+        emit(...args: Args): void;
+        /** Resolves with the arguments of the next emit: `const [damage] = await hit.next()`. */
+        next(owner?: object): Promise<Args>;
+        /** Disconnects every connection (on any signal) made with `owner`. Called when a component is destroyed. */
+        static disconnectOwner(owner: object): void;
+        private _add;
+        private _drop;
+        private _compact;
+    }
+}
+declare module "messier/engine/component" {
+    import type { GameObject, Scene } from "messier/engine/scene";
+    import type { Transform } from "messier/engine/transform";
+    /** A concrete component class that addComponent() can construct. */
+    export type ComponentType<T extends Component> = new () => T;
+    /** Any component class, including abstract ones like Behaviour, for lookups and queries. */
+    export type ComponentClass<T extends Component> = abstract new (...args: never[]) => T;
+    type DataKeys<T> = {
+        [K in keyof T]: T[K] extends (...args: never[]) => unknown ? never : K;
+    }[keyof T];
+    /** Initial field values for addComponent(), applied before the component is attached (so before awake). */
+    export type ComponentInit<T> = Partial<Pick<T, DataKeys<T>>>;
+    /**
+     * Base class of everything attached to a GameObject (except its Transform). A component is *live* while it's
+     * enabled and its object is active in the hierarchy of a scene; live components are listed by Scene.query().
+     */
+    export abstract class Component {
+        private _gameObject;
+        private _enabled;
+        _registeredIn: Scene | null;
+        _destroyed: boolean;
+        /** The object this component is attached to. Throws before it's attached (e.g. in field initializers). */
+        get gameObject(): GameObject;
+        /** Whether the component is attached to an object. */
+        get attached(): boolean;
+        get transform(): Transform;
+        get enabled(): boolean;
+        set enabled(v: boolean);
+        /** Enabled, attached to an object that is active in a scene's hierarchy, and not destroyed. */
+        get isActiveAndEnabled(): boolean;
+        /** True from the moment the component (or its object) is destroyed. */
+        get isDestroyed(): boolean;
+        /**
+         * A detached copy for GameObject.clone()/instantiate(). The default constructs the same class and copies own
+         * enumerable fields that don't start with `_`: arrays and typed arrays one level deep (vectors), Signals as new
+         * empty signals (a copy has its own listeners), other objects shared. Override it when a component holds state
+         * that needs deeper copies.
+         */
+        clone(): Component;
+        /** Public fields only, so components can be logged and stringified (the owner link would be circular). */
+        toJSON(): Record<string, unknown>;
+        /** Called once when the destruction completes (after onDestroy for behaviours). */
+        _disposed(): void;
+        /** Called by GameObject when this component is attached to or detached from it. */
+        _setOwner(obj: GameObject | null): void;
+        /**
+         * Re-evaluates whether the component should be listed in its scene (and, for behaviours, which lifecycle callbacks
+         * are due). Called whenever enabled, the object's active state, its scene or the destroyed flag may have changed.
+         */
+        _sync(): void;
+    }
+}
+declare module "messier/engine/material" {
+    import type { Vec3, Vec4 } from "messier/engine/math";
+    import type { ResourceRef } from "messier/engine/mesh";
+    /**
+     * An image uploaded with a full mip chain: as an sRGB texture for colors (base color, emissive), and as a linear one
+     * for data (normals, metallic-roughness, occlusion). Each copy is made the first time a slot of that kind uses it.
+     */
+    export class Texture {
+        readonly source: ImageBitmap;
+        readonly name: string;
+        gpu: GPUTexture | null;
+        gpuLinear: GPUTexture | null;
+        /** Source of the image (set when its asset is tagged), or null when it can't be saved. */
+        ref: ResourceRef | null;
+        constructor(source: ImageBitmap, name?: string);
+        static fromBlob(blob: Blob, name?: string): Promise<Texture>;
+        destroy(): void;
+    }
+    export interface MaterialGPU {
+        uniformBuffer: GPUBuffer;
+        bindGroup: GPUBindGroup;
+        /** The textures `bindGroup` was made with, in TEXTURE_SLOTS order. */
+        boundTextures: (Texture | null)[];
+    }
+    /** A material's texture fields, in bind-group order. */
+    export const TEXTURE_SLOTS: readonly ["baseColorTexture", "normalTexture", "metallicRoughnessTexture", "occlusionTexture", "emissiveTexture"];
+    export type TextureSlot = (typeof TEXTURE_SLOTS)[number];
+    /** Slots whose textures hold data rather than colors, so they're sampled without sRGB decoding. */
+    export const LINEAR_TEXTURE_SLOTS: ReadonlySet<TextureSlot>;
+    /**
+     * How a material's pixels meet what's behind them. `opaque` covers it (with `alphaCutoff`, in a cut-out). `alpha`
+     * mixes by the base color's alpha (glass, smoke); `additive` adds on top, scaled by alpha (fire, beams). Blended
+     * materials are drawn after everything opaque, sorted back to front, don't write depth and cast no shadows.
+     */
+    export type BlendMode = 'opaque' | 'alpha' | 'additive';
+    export const BLEND_MODES: readonly BlendMode[];
+    /** Fields saved with a scene (textures are saved separately, as refs). Keep in sync with clone(). */
+    export const MATERIAL_FIELDS: readonly ["name", "baseColor", "metallic", "roughness", "emissive", "emissiveStrength", "normalScale", "occlusionStrength", "alphaCutoff", "doubleSided", "unlit", "blend"];
+    /** Metallic-roughness PBR material (glTF 2.0 compatible subset). All colors are linear. */
+    export class Material {
+        name: string;
+        baseColor: Vec4;
+        metallic: number;
+        roughness: number;
+        emissive: Vec3;
+        emissiveStrength: number;
+        /** Multiplies baseColor (sRGB, alpha included). */
+        baseColorTexture: Texture | null;
+        /** Tangent-space normal map (glTF convention: +Y up in the image). Tangents come from the UVs per pixel. */
+        normalTexture: Texture | null;
+        /** Scales the normal map's X and Y. */
+        normalScale: number;
+        /** Linear: G is roughness and B is metallic (glTF packing), multiplying the factors. */
+        metallicRoughnessTexture: Texture | null;
+        /** Linear: R is ambient occlusion. Often the same image as metallicRoughnessTexture (ORM). */
+        occlusionTexture: Texture | null;
+        /** How much the occlusion texture darkens ambient light (0 = none, 1 = fully). */
+        occlusionStrength: number;
+        /** Multiplies emissive × emissiveStrength (sRGB). */
+        emissiveTexture: Texture | null;
+        /** Fragments with alpha below this are discarded. 0 disables alpha testing. */
+        alphaCutoff: number;
+        doubleSided: boolean;
+        /** Skips lighting entirely; outputs base color + emissive. */
+        unlit: boolean;
+        /** See BlendMode. Anything but `opaque` makes the base color's alpha the opacity. */
+        blend: BlendMode;
+        gpu: MaterialGPU | null;
+        constructor(name?: string, init?: Partial<Pick<Material, 'baseColor' | 'metallic' | 'roughness' | 'emissive' | 'emissiveStrength' | 'unlit' | 'doubleSided' | 'blend'>>);
+        clone(): Material;
+    }
+    /**
+     * A number that's equal for materials that draw the same (see materialsEqual). Different materials can collide, so
+     * confirm a match with materialsEqual.
+     */
+    export function materialHash(m: Material): number;
+    /** Whether two materials draw the same: every field but the name, and the same textures. The renderer batches these. */
+    export function materialsEqual(a: Material, b: Material): boolean;
+}
 declare module "messier/engine/meshRenderer" {
     import { Component } from "messier/engine/component";
     import type { Material } from "messier/engine/material";
     import type { Mesh } from "messier/engine/mesh";
-    /** Draws a mesh with a material at its object's transform. Needs both to draw. */
+    import { Transform } from "messier/engine/transform";
+    /**
+     * Draws a mesh with a material at its object's transform. Needs both to draw. A skinned mesh (mesh.skin) follows the
+     * joints its skin names, found from this object (see skin.ts).
+     */
     export class MeshRenderer extends Component {
         mesh: Mesh | null;
         material: Material | null;
         castShadows: boolean;
+        private _joints;
+        private _jointsSkin;
+        private _jointsVersion;
+        /** The joint objects of the mesh's skin (null where a path doesn't resolve); empty for rigid meshes. */
+        get joints(): readonly (Transform | null)[];
         /** Shares the mesh and copies the material, so per-object material edits stay per object. */
         clone(): MeshRenderer;
+    }
+}
+declare module "messier/engine/light" {
+    import { Component } from "messier/engine/component";
+    import type { Vec3 } from "messier/engine/math";
+    export type LightType = 'directional' | 'point' | 'spot';
+    export const LIGHT_TYPE_INDEX: Record<LightType, number>;
+    /** Fields saved with a scene. Keep in sync with clone(). */
+    export const LIGHT_FIELDS: readonly ["type", "color", "intensity", "range", "innerAngle", "outerAngle", "castShadows"];
+    /**
+     * Light component. Position and direction come from the owning GameObject:
+     * lights shine along the object's local -Z axis.
+     */
+    export class Light extends Component {
+        type: LightType;
+        /** Linear RGB. */
+        color: Vec3;
+        intensity: number;
+        /** Point / spot: distance at which the light fades to zero. */
+        range: number;
+        /** Spot: full-intensity cone half-angle in degrees. */
+        innerAngle: number;
+        /** Spot: cut-off cone half-angle in degrees. */
+        outerAngle: number;
+        /**
+         * Renders a shadow map. Directional: cascades out to Scene.shadowDistance (the first such light only). Point and
+         * spot: a shadow map of their own, while there's room (twelve spot lights or two point lights, nearest first).
+         */
+        castShadows: boolean;
+        constructor(type?: LightType, color?: Vec3, intensity?: number);
+        clone(): Light;
     }
 }
 declare module "messier/engine/camera" {
@@ -818,35 +896,6 @@ declare module "messier/engine/scripting" {
         private _applyOverrides;
     }
 }
-declare module "messier/engine/signal" {
-    type Listener<Args extends unknown[]> = (...args: Args) => void;
-    export class Signal<Args extends unknown[] = []> {
-        private _slots;
-        private _emitting;
-        private _holes;
-        /**
-         * Calls `fn` on every emit until disconnected. With an `owner` (usually a component), the connection is dropped
-         * automatically when the owner is destroyed. Returns a function that disconnects this connection.
-         */
-        connect(fn: Listener<Args>, owner?: object): () => void;
-        /** Like connect(), but disconnects after the first call. */
-        once(fn: Listener<Args>, owner?: object): () => void;
-        /** Removes every connection of `fn`. Returns whether there was one. */
-        disconnect(fn: Listener<Args>): boolean;
-        /** Removes every connection. */
-        disconnectAll(): void;
-        isConnected(fn: Listener<Args>): boolean;
-        get connectionCount(): number;
-        emit(...args: Args): void;
-        /** Resolves with the arguments of the next emit: `const [damage] = await hit.next()`. */
-        next(owner?: object): Promise<Args>;
-        /** Disconnects every connection (on any signal) made with `owner`. Called when a component is destroyed. */
-        static disconnectOwner(owner: object): void;
-        private _add;
-        private _drop;
-        private _compact;
-    }
-}
 declare module "messier/engine/sky" {
     import type { Texture } from "messier/engine/material";
     import type { Vec3 } from "messier/engine/math";
@@ -972,6 +1021,88 @@ declare module "messier/engine/profiler" {
     }
     /** The engine's profiler. Engine.step and the renderer report to it; add your own sections with begin()/end(). */
     export const profiler: Profiler;
+}
+declare module "messier/engine/animation" {
+    import { Component } from "messier/engine/component";
+    import type { ResourceRef } from "messier/engine/mesh";
+    import type { GameObject, Scene } from "messier/engine/scene";
+    import { Transform } from "messier/engine/transform";
+    export type AnimatedProperty = 'position' | 'rotation' | 'scale';
+    export type Interpolation = 'linear' | 'step' | 'cubic';
+    export interface AnimationChannel {
+        /** Path from the animator's object to the animated one ('' is the animator's own object). */
+        path: string;
+        property: AnimatedProperty;
+        interpolation: Interpolation;
+        /** Key times in seconds, ascending. */
+        times: Float32Array;
+        /** 3 values per key (4 for rotations). Cubic keys hold an in-tangent, the value and an out-tangent, in that order. */
+        values: Float32Array;
+    }
+    export class AnimationClip {
+        readonly name: string;
+        readonly channels: AnimationChannel[];
+        /** Seconds: the last key of any channel. */
+        readonly duration: number;
+        /** The n-th animation of an imported model (see tagAssetResources), or null when built at runtime. */
+        ref: ResourceRef | null;
+        constructor(name: string, channels: AnimationChannel[]);
+        /** The transform each channel animates, from `root`; null where a path doesn't resolve. */
+        bind(root: GameObject): (Transform | null)[];
+        /** Poses `targets` (from bind()) as the clip has them at `time` (seconds, clamped to the clip). */
+        sample(time: number, targets: readonly (Transform | null)[]): void;
+    }
+    /** The value of `channel` at `time` (clamped to its keys), written into `out`. */
+    export function sampleChannel(channel: AnimationChannel, time: number, out?: number[]): number[];
+    /** Fields saved with a scene (the clips are saved as refs). */
+    export const ANIMATOR_FIELDS: readonly ["clip", "speed", "loop", "playOnStart"];
+    type AnimatorInit = Partial<Pick<Animator, (typeof ANIMATOR_FIELDS)[number] | 'clips'>>;
+    /**
+     * Plays animation clips on its object and the objects under it. Clips only play while the scene runs (Play in the
+     * editor, or a built game). Imported models with animations get one on their root, with every clip of the file.
+     */
+    export class Animator extends Component {
+        clips: AnimationClip[];
+        /** The clip playOnStart plays, by name ('' or a missing name: the first). */
+        clip: string;
+        /** Playback speed: 2 is twice as fast, negative plays backwards, 0 holds the pose. */
+        speed: number;
+        /** Starts over at the end; otherwise the clip holds its last pose and stops. */
+        loop: boolean;
+        /** Plays `clip` whenever the animator becomes live in a running scene: when Play starts, or when its object is activated. */
+        playOnStart: boolean;
+        _current: AnimationClip | null;
+        _time: number;
+        _playing: boolean;
+        _autoplayed: boolean;
+        private readonly _bindings;
+        constructor(init?: AnimatorInit);
+        /** The clip playing (or last played), or null. */
+        get current(): AnimationClip | null;
+        get isPlaying(): boolean;
+        /** Seconds into the current clip. Setting it seeks: the pose follows at the next update. */
+        get time(): number;
+        set time(t: number);
+        /** A clip of this animator by name, or null. */
+        getClip(name: string): AnimationClip | null;
+        /**
+         * Plays a clip by name (default: `clip`, or the first) from `time` seconds. Returns false, changing nothing, when
+         * there is no such clip.
+         */
+        play(name?: string, time?: number): boolean;
+        /** Stops playing; the objects keep the pose they're in. */
+        stop(): void;
+        /** Poses the objects as the current clip has them at `time`. */
+        sample(): void;
+        /** Moves the playhead by `dt` seconds (times speed) and applies the pose. */
+        _advance(dt: number): void;
+        _sync(): void;
+    }
+    /**
+     * Per frame, while `scene` runs: starts `playOnStart` animators that just became live, then advances every live one
+     * by `dt` seconds.
+     */
+    export function updateAnimators(scene: Scene, dt: number): void;
 }
 declare module "messier/engine/data" {
     export type Json = Record<string, unknown>;
@@ -1543,6 +1674,7 @@ declare module "messier/engine/audioSource" {
 declare module "messier/engine/serialize" {
     import { GameObject, type Scene } from "messier/engine/scene";
     import { type Texture } from "messier/engine/material";
+    import { type AnimationClip } from "messier/engine/animation";
     import type { AudioClip, ClipRef } from "messier/engine/audioClip";
     import type { Mesh, ResourceRef } from "messier/engine/mesh";
     import { type Quat, type Vec3 } from "messier/engine/math";
@@ -1579,6 +1711,8 @@ declare module "messier/engine/serialize" {
         text2d?: Json;
         /** AudioSource fields plus `clip` (a ClipRef). */
         audioSource?: Json;
+        /** Animator fields plus `clips` (refs to imported models' animations). */
+        animator?: Json;
         behaviours?: BehaviourData[];
         children?: NodeData[];
     }
@@ -1597,17 +1731,20 @@ declare module "messier/engine/serialize" {
         texture(ref: ResourceRef): Texture | null;
         /** Sound clips; without it, sources load without their clip (with a warning). */
         clip?(ref: ClipRef): AudioClip | null;
+        /** Animation clips; without it, animators load without their clips (with a warning). */
+        animation?(ref: ResourceRef): AnimationClip | null;
     }
     export function isClipRef(v: unknown): v is ClipRef;
     export function isResourceRef(v: unknown): v is ResourceRef;
     /**
-     * Stamps `{ asset, index }` refs on the meshes and textures of a freshly loaded
+     * Stamps `{ asset, index }` refs on the meshes, textures and animations of a freshly loaded
      * model, numbered in hierarchy order. Loaders are deterministic, so loading the
      * same files again and tagging them gives the same numbering.
      */
     export function tagAssetResources(root: GameObject, asset: string): {
         meshes: Mesh[];
         textures: Texture[];
+        animations: AnimationClip[];
     };
     /** Snapshot of the scene as JSON-safe data. Problems (meshes built at runtime) are appended to `warnings`. */
     export function serializeScene(scene: Scene, warnings?: string[]): SceneData;
@@ -1639,7 +1776,7 @@ declare module "messier/engine/serialize" {
     export function instantiatePrefab(id: string, scene: Scene, resources: SceneResources, warnings?: string[]): GameObject | null;
     /** Asset ids a scene uses itself: its objects' (see collectAssetIds) and its sky image's. Project.usedAssetIds adds what its prefabs use. */
     export function sceneAssetIds(data: SceneData, out?: Set<string>): Set<string>;
-    /** Asset ids anywhere in saved data: refs of meshes, textures and sounds, and prefabs that instances link to. */
+    /** Asset ids anywhere in saved data: refs of meshes, textures, animations and sounds, and prefabs that instances link to. */
     export function collectAssetIds(data: unknown, out?: Set<string>): Set<string>;
 }
 declare module "messier/engine/prefab" {
@@ -1965,7 +2102,7 @@ declare module "messier/engine/scene" {
         /** Finishes destroys requested during the frame (onDisable → onDestroy → detach). The engine calls it last. */
         processDestroyed(): void;
         /**
-         * Runs one whole frame with the scene's own fixed-step clock: when playing, fixed steps, update and lateUpdate;
+         * Runs one whole frame with the scene's own fixed-step clock: when playing, fixed steps, update, animators and lateUpdate;
          * then world matrices and pending destroys. Handy for tools and tests; the engine drives the phases itself.
          */
         update(dt: number, time: number, playing: boolean): void;
@@ -1983,88 +2120,132 @@ declare module "messier/engine/scene" {
         _groupRemove(name: string, obj: GameObject): void;
     }
 }
-declare module "messier/engine/component" {
-    import type { GameObject, Scene } from "messier/engine/scene";
+declare module "messier/engine/skin" {
+    import { type Mat4, type Vec3 } from "messier/engine/math";
+    import type { GameObject } from "messier/engine/scene";
     import type { Transform } from "messier/engine/transform";
-    /** A concrete component class that addComponent() can construct. */
-    export type ComponentType<T extends Component> = new () => T;
-    /** Any component class, including abstract ones like Behaviour, for lookups and queries. */
-    export type ComponentClass<T extends Component> = abstract new (...args: never[]) => T;
-    type DataKeys<T> = {
-        [K in keyof T]: T[K] extends (...args: never[]) => unknown ? never : K;
-    }[keyof T];
-    /** Initial field values for addComponent(), applied before the component is attached (so before awake). */
-    export type ComponentInit<T> = Partial<Pick<T, DataKeys<T>>>;
-    /**
-     * Base class of everything attached to a GameObject (except its Transform). A component is *live* while it's
-     * enabled and its object is active in the hierarchy of a scene; live components are listed by Scene.query().
-     */
-    export abstract class Component {
-        private _gameObject;
-        private _enabled;
-        _registeredIn: Scene | null;
-        _destroyed: boolean;
-        /** The object this component is attached to. Throws before it's attached (e.g. in field initializers). */
-        get gameObject(): GameObject;
-        /** Whether the component is attached to an object. */
-        get attached(): boolean;
-        get transform(): Transform;
-        get enabled(): boolean;
-        set enabled(v: boolean);
-        /** Enabled, attached to an object that is active in a scene's hierarchy, and not destroyed. */
-        get isActiveAndEnabled(): boolean;
-        /** True from the moment the component (or its object) is destroyed. */
-        get isDestroyed(): boolean;
+    import type { MeshRenderer } from "messier/engine/meshRenderer";
+    /** Joints that move each vertex, at most. */
+    export const MAX_INFLUENCES = 4;
+    /** Bytes per vertex of a skinned mesh's second vertex buffer: joint indices (4 × uint16), then weights (4 × float32). */
+    export const SKIN_STRIDE_BYTES = 24;
+    export class Skin {
+        /** Each joint's path from the object that draws the mesh: child names separated by '/', '..' for the parent. */
+        readonly joints: string[];
+        /** 16 floats per joint: from the mesh's space at bind time into the joint's space. */
+        readonly inverseBindMatrices: Float32Array<ArrayBuffer>;
+        /** MAX_INFLUENCES joint indices per vertex. */
+        readonly jointIndices: Uint16Array<ArrayBuffer>;
+        /** MAX_INFLUENCES weights per vertex, summing to 1. */
+        readonly jointWeights: Float32Array<ArrayBuffer>;
         /**
-         * A detached copy for GameObject.clone()/instantiate(). The default constructs the same class and copies own
-         * enumerable fields that don't start with `_`: arrays and typed arrays one level deep (vectors), Signals as new
-         * empty signals (a copy has its own listeners), other objects shared. Override it when a component holds state
-         * that needs deeper copies.
+         * Per joint, six floats: the box (min xyz, max xyz) of the vertices it moves, in the bind pose. Empty (min > max)
+         * for joints that move nothing. Each transformed by its palette matrix (which moves those vertices rigidly), their
+         * union bounds the posed mesh (culling).
          */
-        clone(): Component;
-        /** Public fields only, so components can be logged and stringified (the owner link would be circular). */
-        toJSON(): Record<string, unknown>;
-        /** Called once when the destruction completes (after onDestroy for behaviours). */
-        _disposed(): void;
-        /** Called by GameObject when this component is attached to or detached from it. */
-        _setOwner(obj: GameObject | null): void;
+        readonly jointBounds: Float32Array<ArrayBuffer>;
+        private _vertexData;
         /**
-         * Re-evaluates whether the component should be listed in its scene (and, for behaviours, which lifecycle callbacks
-         * are due). Called whenever enabled, the object's active state, its scene or the destroyed flag may have changed.
+         * `vertices` are the mesh's interleaved vertices (`stride` floats each, position first), for the joint bounds.
+         * Weights are normalized; indices out of range lose their weight.
          */
-        _sync(): void;
+        constructor(joints: string[], inverseBindMatrices: Float32Array<ArrayBuffer> | null, jointIndices: Uint16Array<ArrayBuffer>, jointWeights: Float32Array<ArrayBuffer>, vertices: ArrayLike<number>, stride: number);
+        get jointCount(): number;
+        /** The skin vertex buffer's contents (SKIN_STRIDE_BYTES per vertex). */
+        vertexData(): Uint8Array<ArrayBuffer>;
+        /** The joint objects for drawing this skin on `owner`, by path; null where a path doesn't resolve. */
+        resolve(owner: GameObject): (Transform | null)[];
+        /**
+         * Writes the palette (16 floats per joint) at `offset` of `out`: each joint's world matrix times its inverse bind
+         * matrix, in the space of `ownerWorld`. A missing joint keeps its vertices in the bind pose.
+         */
+        palette(ownerWorld: Readonly<Mat4>, joints: readonly (Transform | null)[], out: Float32Array, offset: number): void;
+        /**
+         * The box around the mesh posed by the palette at `offset` of `palette`, in the owner's space: the union of the
+         * joints' boxes. False (bounds untouched) when no joint moves any vertex.
+         */
+        bounds(palette: Float32Array, offset: number, min: Vec3, max: Vec3): boolean;
     }
+    /** Where a skinned renderer's palettes are in SkinPalettes.data (in matrices), and its posed bounds in its own space. */
+    export interface SkinDraw {
+        first: number;
+        /** The previous frame's palette, for motion vectors; `first` when there is none. */
+        previous: number;
+        min: Vec3;
+        max: Vec3;
+    }
+    /** The frame's joint matrices: a palette per skinned renderer, then the previous frame's ones. */
+    export class SkinPalettes {
+        /** 16 floats per matrix; `count` matrices are valid. */
+        data: Float32Array<ArrayBuffer>;
+        count: number;
+        private frame;
+        private readonly entries;
+        /**
+         * Computes the palettes of the skinned renderers among `renderers`. With `previous`, the ones they had last frame
+         * follow (a renderer that wasn't drawn then gets its current one).
+         */
+        prepare(renderers: readonly MeshRenderer[], previous: boolean): void;
+        /** A skinned renderer's palettes and bounds this frame (after prepare()), or null. */
+        get(r: MeshRenderer): SkinDraw | null;
+        private reserve;
+    }
+    /** The object at `path` from `from`: child names separated by '/', '..' for the parent, '' or '.' for itself. */
+    export function resolvePath(from: GameObject, path: string): GameObject | null;
+    /** The path from `from` to `to` that resolvePath() follows back, or null when they aren't in the same hierarchy. */
+    export function relativePath(from: GameObject, to: GameObject): string | null;
 }
-declare module "messier/engine/light" {
-    import { Component } from "messier/engine/component";
-    import type { Vec3 } from "messier/engine/math";
-    export type LightType = 'directional' | 'point' | 'spot';
-    export const LIGHT_TYPE_INDEX: Record<LightType, number>;
-    /** Fields saved with a scene. Keep in sync with clone(). */
-    export const LIGHT_FIELDS: readonly ["type", "color", "intensity", "range", "innerAngle", "outerAngle", "castShadows"];
+declare module "messier/engine/mesh" {
+    import { type Vec3 } from "messier/engine/math";
+    import type { Skin } from "messier/engine/skin";
+    /** Floats per vertex: position(3) + normal(3) + uv(2). */
+    export const VERTEX_STRIDE_FLOATS = 8;
+    export const VERTEX_STRIDE_BYTES: number;
     /**
-     * Light component. Position and direction come from the owning GameObject:
-     * lights shine along the object's local -Z axis.
+     * Where a mesh or texture came from, so a saved scene can point at it instead
+     * of embedding vertex data: a procedural primitive with its generator
+     * arguments, or the n-th resource of an imported asset (see tagAssetResources).
      */
-    export class Light extends Component {
-        type: LightType;
-        /** Linear RGB. */
-        color: Vec3;
-        intensity: number;
-        /** Point / spot: distance at which the light fades to zero. */
-        range: number;
-        /** Spot: full-intensity cone half-angle in degrees. */
-        innerAngle: number;
-        /** Spot: cut-off cone half-angle in degrees. */
-        outerAngle: number;
-        /**
-         * Renders a shadow map. Directional: cascades out to Scene.shadowDistance (the first such light only). Point and
-         * spot: a shadow map of their own, while there's room (twelve spot lights or two point lights, nearest first).
-         */
-        castShadows: boolean;
-        constructor(type?: LightType, color?: Vec3, intensity?: number);
-        clone(): Light;
+    export type ResourceRef = {
+        primitive: string;
+        args: number[];
+    } | {
+        asset: string;
+        index: number;
+    };
+    export interface MeshGPU {
+        vertexBuffer: GPUBuffer;
+        indexBuffer: GPUBuffer;
+        /** Skinned meshes: joint indices and weights (skin.ts's SKIN_STRIDE_BYTES per vertex). */
+        skinBuffer: GPUBuffer | null;
     }
+    /**
+     * Indexed triangle mesh with interleaved vertices. CPU data is kept so the
+     * editor can raycast against triangles; GPU buffers are created lazily by the
+     * renderer on first draw.
+     */
+    export class Mesh {
+        name: string;
+        vertices: Float32Array<ArrayBuffer>;
+        indices: Uint32Array<ArrayBuffer>;
+        boundsMin: Vec3;
+        boundsMax: Vec3;
+        gpu: MeshGPU | null;
+        /** Source of this mesh, or null when it can't be saved (built by code at runtime). */
+        ref: ResourceRef | null;
+        /** Joint influences when the mesh follows a skeleton (skin.ts); null for rigid meshes. */
+        skin: Skin | null;
+        constructor(name: string, vertices: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>);
+        get vertexCount(): number;
+        get triangleCount(): number;
+        static fromArrays(name: string, positions: ArrayLike<number>, normals: ArrayLike<number> | null, uvs: ArrayLike<number> | null, indices: ArrayLike<number> | null): Mesh;
+        computeBounds(): void;
+        /** Flips triangles whose geometric normal disagrees with their vertex normals. */
+        fixWinding(): this;
+        destroy(): void;
+    }
+    /** Area-weighted smooth vertex normals. */
+    export function computeNormals(positions: ArrayLike<number>, indices: ArrayLike<number>): Float32Array;
 }
 declare module "messier/engine/input" {
     /** Built-in axes: WASD and the arrow keys. `vertical` is positive for W / Up. */
@@ -2347,8 +2528,9 @@ declare module "messier/engine/batching" {
     import type { Mesh } from "messier/engine/mesh";
     import { type Material } from "messier/engine/material";
     import type { MeshRenderer } from "messier/engine/meshRenderer";
-    /** Floats per instance: the Object struct of meshData.wgsl (model, normal matrix, previous model). */
-    export const OBJECT_FLOATS = 48;
+    import type { SkinPalettes } from "messier/engine/skin";
+    /** Floats per instance: the Object struct of meshData.wgsl (model, normal matrix, previous model, skin offsets). */
+    export const OBJECT_FLOATS = 52;
     /** One instanced draw. */
     export interface MeshBatch {
         mesh: Mesh;
@@ -2368,6 +2550,8 @@ declare module "messier/engine/batching" {
         /** Instance data for every view, OBJECT_FLOATS each. Grows as needed; `objectCount` instances are valid. */
         objects: Float32Array<ArrayBuffer>;
         objectCount: number;
+        /** The skinned renderers' palettes this frame (prepared before build()), or null when none are skinned. */
+        skins: SkinPalettes | null;
         /** Instances the camera draws (opaque and blended), and the ones of all the shadow views. */
         mainInstances: number;
         shadowInstances: number;
@@ -2380,6 +2564,7 @@ declare module "messier/engine/batching" {
          * function: it didn't move.
          */
         previousWorld: ((r: MeshRenderer) => Readonly<Mat4> | null) | null;
+        private objectWords;
         private readonly viewPlanes;
         private readonly lightPlanes;
         private readonly sorted;
@@ -2527,7 +2712,6 @@ declare module "messier/engine/environment" {
 }
 declare module "messier/engine/pipelines" {
     import { type BlendMode, type Material } from "messier/engine/material";
-    import type { Mesh } from "messier/engine/mesh";
     import type { RenderTarget } from "messier/engine/frameGraph";
     export type MeshPass = 'main' | 'shadow';
     /** Everything that selects a mesh pipeline. Plain data; variantKeyString() is its identity. */
@@ -2536,6 +2720,8 @@ declare module "messier/engine/pipelines" {
         cull: GPUCullMode;
         /** Discard below the material's alpha cutoff. Only the shadow pass uses it; the main pass branches at runtime. */
         alphaTest: boolean;
+        /** The mesh has a skin: joint indices and weights from a second vertex buffer, joint matrices from the object group. */
+        skinned: boolean;
         /** Main pass: how the color is blended in. Blended variants test depth without writing it. */
         blend: BlendMode;
         /** Null for depth-only passes. */
@@ -2555,7 +2741,9 @@ declare module "messier/engine/pipelines" {
      * The pipeline key for drawing `mesh` with `material` in `pass` into `target`. The only place that decides mesh
      * pipelines: draw loops, prewarming and tests all go through it.
      */
-    export function meshVariantKey(pass: MeshPass, material: Pick<Material, 'doubleSided' | 'alphaCutoff' | 'blend'>, _mesh: Mesh | null, target: RenderTarget): MeshVariantKey;
+    export function meshVariantKey(pass: MeshPass, material: Pick<Material, 'doubleSided' | 'alphaCutoff' | 'blend'>, mesh: {
+        readonly skin: unknown;
+    } | null, target: RenderTarget): MeshVariantKey;
     /**
      * Every valid key for these targets (a pass may draw into several: the main pass's MSAA and TAA targets): the variants
      * a project can need. Tests build them all.
@@ -2565,7 +2753,7 @@ declare module "messier/engine/pipelines" {
     export interface MeshPipelineSources {
         /** Prepended to the main pass shader (frame bindings, skyRadiance). */
         common: string;
-        /** Prepended to both mesh shaders: the Material and Object structs, mirrored by the renderer's packing. */
+        /** Prepended to both mesh shaders: the Material, Object and SkinIn structs, mirrored by the renderer's packing. */
         meshData: string;
         mesh: string;
         shadow: string;
@@ -2736,6 +2924,10 @@ declare module "messier/engine/renderer" {
         private objectBuffer;
         private objectBindGroup;
         private objectCapacity;
+        /** Skinned renderers' joint matrices (the object group's binding 1), in matrices. */
+        private jointBuffer;
+        private jointCapacity;
+        private readonly skins;
         private readonly drawList;
         private overlayBuffer;
         private overlayCapacity;
@@ -2763,6 +2955,7 @@ declare module "messier/engine/renderer" {
         private ensureTexture;
         private generateMips;
         private prepareMaterial;
+        /** The object and joint storage buffers, grown to hold `objects` instances and `joints` matrices. */
         private ensureObjectCapacity;
         private uploadOverlay;
         /**
@@ -2837,7 +3030,7 @@ declare module "messier/engine/engine" {
     }
     type FrameCallback = (frame: FrameInfo) => void;
     /**
-     * Owns the main loop. Each frame, while playing: fixed steps (fixedUpdate, physics) → update → lateUpdate; then
+     * Owns the main loop. Each frame, while playing: fixed steps (fixedUpdate, physics) → update → animators → lateUpdate; then
      * input edges reset, world matrices sync, hooks, render, and deferred destroys. Input itself arrives as DOM events
      * between frames, so it's current before the frame starts.
      */
@@ -2941,6 +3134,7 @@ declare module "messier/engine/sceneManager" {
 declare module "messier/engine/project" {
     import type { Mesh, ResourceRef } from "messier/engine/mesh";
     import type { Texture } from "messier/engine/material";
+    import type { AnimationClip } from "messier/engine/animation";
     import { Scene, type GameObject, type PrefabSource } from "messier/engine/scene";
     import type { ScriptLibrary } from "messier/engine/scripting";
     import { type MemoryFile } from "messier/engine/loaders/index";
@@ -3080,16 +3274,18 @@ declare module "messier/engine/project" {
         prefab(id: string): PrefabData | null;
         /** A new instance of a prefab by name, path or id (prepare() loaded what it uses). Load problems are logged. */
         instantiatePrefab(key: string, scene: Scene): GameObject | null;
-        /** Makes meshes and textures of an asset imported in this session resolvable without reloading it. */
+        /** Makes meshes, textures and animations of an asset imported in this session resolvable without reloading it. */
         register(assetId: string, resources: {
             meshes: Mesh[];
             textures: Texture[];
+            animations?: AnimationClip[];
         }, model?: GameObject | null): void;
         /** Makes a sound imported in this session resolvable without decoding it again. */
         registerClip(assetId: string, clip: AudioClip): void;
         clip(ref: ClipRef): AudioClip | null;
         mesh(ref: ResourceRef): Mesh | null;
         texture(ref: ResourceRef): Texture | null;
+        animation(ref: ResourceRef): AnimationClip | null;
     }
 }
 declare module "messier/engine/loaders/audio" {
@@ -3302,6 +3498,8 @@ declare module "messier/engine/index" {
     export * from "messier/engine/transform";
     export * from "messier/engine/component";
     export * from "messier/engine/meshRenderer";
+    export * from "messier/engine/skin";
+    export * from "messier/engine/animation";
     export * from "messier/engine/scene";
     export * from "messier/engine/camera";
     export * from "messier/engine/behaviours";
