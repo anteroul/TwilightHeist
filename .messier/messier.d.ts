@@ -1589,6 +1589,17 @@ declare module "messier/engine/animatedFields" {
      * a boolean or an array of numbers. Transform properties aren't fields (the animator handles them itself).
      */
     export function bindField(obj: GameObject, property: string): FieldBinding | null;
+    /**
+     * Every property a channel could animate on `obj`: its transform's, `active`, then its components' fields and its
+     * behaviours' parameters, in inspector order. For the timeline editor's property picker and record mode.
+     */
+    export function animatableProperties(obj: GameObject): string[];
+    /** Floats per value of a property on `obj`, or 0 when it can't be animated there. */
+    export function propertyWidth(obj: GameObject, property: string): number;
+    /** Reads a property's current value into `out` (as a channel would key it); false when `obj` has no such property. */
+    export function readProperty(obj: GameObject, property: string, out: number[]): boolean;
+    /** Sets a property from its keyed values; false when `obj` has no such property. */
+    export function writeProperty(obj: GameObject, property: string, values: readonly number[]): boolean;
 }
 declare module "messier/engine/animation" {
     import type { ResourceRef } from "messier/engine/mesh";
