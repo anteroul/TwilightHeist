@@ -194,87 +194,6 @@ declare module "messier/engine/transform" {
         inverseTransformDirection(d: Readonly<Vec3>, out?: Vec3): Vec3;
     }
 }
-declare module "messier/engine/signal" {
-    type Listener<Args extends unknown[]> = (...args: Args) => void;
-    export class Signal<Args extends unknown[] = []> {
-        private _slots;
-        private _emitting;
-        private _holes;
-        /**
-         * Calls `fn` on every emit until disconnected. With an `owner` (usually a component), the connection is dropped
-         * automatically when the owner is destroyed. Returns a function that disconnects this connection.
-         */
-        connect(fn: Listener<Args>, owner?: object): () => void;
-        /** Like connect(), but disconnects after the first call. */
-        once(fn: Listener<Args>, owner?: object): () => void;
-        /** Removes every connection of `fn`. Returns whether there was one. */
-        disconnect(fn: Listener<Args>): boolean;
-        /** Removes every connection. */
-        disconnectAll(): void;
-        isConnected(fn: Listener<Args>): boolean;
-        get connectionCount(): number;
-        emit(...args: Args): void;
-        /** Resolves with the arguments of the next emit: `const [damage] = await hit.next()`. */
-        next(owner?: object): Promise<Args>;
-        /** Disconnects every connection (on any signal) made with `owner`. Called when a component is destroyed. */
-        static disconnectOwner(owner: object): void;
-        private _add;
-        private _drop;
-        private _compact;
-    }
-}
-declare module "messier/engine/component" {
-    import type { GameObject, Scene } from "messier/engine/scene";
-    import type { Transform } from "messier/engine/transform";
-    /** A concrete component class that addComponent() can construct. */
-    export type ComponentType<T extends Component> = new () => T;
-    /** Any component class, including abstract ones like Behaviour, for lookups and queries. */
-    export type ComponentClass<T extends Component> = abstract new (...args: never[]) => T;
-    type DataKeys<T> = {
-        [K in keyof T]: T[K] extends (...args: never[]) => unknown ? never : K;
-    }[keyof T];
-    /** Initial field values for addComponent(), applied before the component is attached (so before awake). */
-    export type ComponentInit<T> = Partial<Pick<T, DataKeys<T>>>;
-    /**
-     * Base class of everything attached to a GameObject (except its Transform). A component is *live* while it's
-     * enabled and its object is active in the hierarchy of a scene; live components are listed by Scene.query().
-     */
-    export abstract class Component {
-        private _gameObject;
-        private _enabled;
-        _registeredIn: Scene | null;
-        _destroyed: boolean;
-        /** The object this component is attached to. Throws before it's attached (e.g. in field initializers). */
-        get gameObject(): GameObject;
-        /** Whether the component is attached to an object. */
-        get attached(): boolean;
-        get transform(): Transform;
-        get enabled(): boolean;
-        set enabled(v: boolean);
-        /** Enabled, attached to an object that is active in a scene's hierarchy, and not destroyed. */
-        get isActiveAndEnabled(): boolean;
-        /** True from the moment the component (or its object) is destroyed. */
-        get isDestroyed(): boolean;
-        /**
-         * A detached copy for GameObject.clone()/instantiate(). The default constructs the same class and copies own
-         * enumerable fields that don't start with `_`: arrays and typed arrays one level deep (vectors), Signals as new
-         * empty signals (a copy has its own listeners), other objects shared. Override it when a component holds state
-         * that needs deeper copies.
-         */
-        clone(): Component;
-        /** Public fields only, so components can be logged and stringified (the owner link would be circular). */
-        toJSON(): Record<string, unknown>;
-        /** Called once when the destruction completes (after onDestroy for behaviours). */
-        _disposed(): void;
-        /** Called by GameObject when this component is attached to or detached from it. */
-        _setOwner(obj: GameObject | null): void;
-        /**
-         * Re-evaluates whether the component should be listed in its scene (and, for behaviours, which lifecycle callbacks
-         * are due). Called whenever enabled, the object's active state, its scene or the destroyed flag may have changed.
-         */
-        _sync(): void;
-    }
-}
 declare module "messier/engine/material" {
     import type { Vec3, Vec4 } from "messier/engine/math";
     import type { ResourceRef } from "messier/engine/mesh";
@@ -353,28 +272,6 @@ declare module "messier/engine/material" {
     export function materialHash(m: Material): number;
     /** Whether two materials draw the same: every field but the name, and the same textures. The renderer batches these. */
     export function materialsEqual(a: Material, b: Material): boolean;
-}
-declare module "messier/engine/meshRenderer" {
-    import { Component } from "messier/engine/component";
-    import type { Material } from "messier/engine/material";
-    import type { Mesh } from "messier/engine/mesh";
-    import { Transform } from "messier/engine/transform";
-    /**
-     * Draws a mesh with a material at its object's transform. Needs both to draw. A skinned mesh (mesh.skin) follows the
-     * joints its skin names, found from this object (see skin.ts).
-     */
-    export class MeshRenderer extends Component {
-        mesh: Mesh | null;
-        material: Material | null;
-        castShadows: boolean;
-        private _joints;
-        private _jointsSkin;
-        private _jointsVersion;
-        /** The joint objects of the mesh's skin (null where a path doesn't resolve); empty for rigid meshes. */
-        get joints(): readonly (Transform | null)[];
-        /** Shares the mesh and copies the material, so per-object material edits stay per object. */
-        clone(): MeshRenderer;
-    }
 }
 declare module "messier/engine/light" {
     import { Component } from "messier/engine/component";
@@ -895,6 +792,35 @@ declare module "messier/engine/scripting" {
          */
         _hotSwap(): void;
         private _applyOverrides;
+    }
+}
+declare module "messier/engine/signal" {
+    type Listener<Args extends unknown[]> = (...args: Args) => void;
+    export class Signal<Args extends unknown[] = []> {
+        private _slots;
+        private _emitting;
+        private _holes;
+        /**
+         * Calls `fn` on every emit until disconnected. With an `owner` (usually a component), the connection is dropped
+         * automatically when the owner is destroyed. Returns a function that disconnects this connection.
+         */
+        connect(fn: Listener<Args>, owner?: object): () => void;
+        /** Like connect(), but disconnects after the first call. */
+        once(fn: Listener<Args>, owner?: object): () => void;
+        /** Removes every connection of `fn`. Returns whether there was one. */
+        disconnect(fn: Listener<Args>): boolean;
+        /** Removes every connection. */
+        disconnectAll(): void;
+        isConnected(fn: Listener<Args>): boolean;
+        get connectionCount(): number;
+        emit(...args: Args): void;
+        /** Resolves with the arguments of the next emit: `const [damage] = await hit.next()`. */
+        next(owner?: object): Promise<Args>;
+        /** Disconnects every connection (on any signal) made with `owner`. Called when a component is destroyed. */
+        static disconnectOwner(owner: object): void;
+        private _add;
+        private _drop;
+        private _compact;
     }
 }
 declare module "messier/engine/sky" {
@@ -1601,6 +1527,81 @@ declare module "messier/engine/animatedFields" {
     /** Sets a property from its keyed values; false when `obj` has no such property. */
     export function writeProperty(obj: GameObject, property: string, values: readonly number[]): boolean;
 }
+declare module "messier/engine/skin" {
+    import { type Mat4, type Vec3 } from "messier/engine/math";
+    import type { GameObject } from "messier/engine/scene";
+    import type { Transform } from "messier/engine/transform";
+    import type { MeshRenderer } from "messier/engine/meshRenderer";
+    /** Joints that move each vertex, at most. */
+    export const MAX_INFLUENCES = 4;
+    /** Bytes per vertex of a skinned mesh's second vertex buffer: joint indices (4 × uint16), then weights (4 × float32). */
+    export const SKIN_STRIDE_BYTES = 24;
+    export class Skin {
+        /** Each joint's path from the object that draws the mesh: child names separated by '/', '..' for the parent. */
+        readonly joints: string[];
+        /** 16 floats per joint: from the mesh's space at bind time into the joint's space. */
+        readonly inverseBindMatrices: Float32Array<ArrayBuffer>;
+        /** MAX_INFLUENCES joint indices per vertex. */
+        readonly jointIndices: Uint16Array<ArrayBuffer>;
+        /** MAX_INFLUENCES weights per vertex, summing to 1. */
+        readonly jointWeights: Float32Array<ArrayBuffer>;
+        /**
+         * Per joint, six floats: the box (min xyz, max xyz) of the vertices it moves, in the bind pose. Empty (min > max)
+         * for joints that move nothing. Each transformed by its palette matrix (which moves those vertices rigidly), their
+         * union bounds the posed mesh (culling).
+         */
+        readonly jointBounds: Float32Array<ArrayBuffer>;
+        private _vertexData;
+        /**
+         * `vertices` are the mesh's interleaved vertices (`stride` floats each, position first), for the joint bounds.
+         * Weights are normalized; indices out of range lose their weight.
+         */
+        constructor(joints: string[], inverseBindMatrices: Float32Array<ArrayBuffer> | null, jointIndices: Uint16Array<ArrayBuffer>, jointWeights: Float32Array<ArrayBuffer>, vertices: ArrayLike<number>, stride: number);
+        get jointCount(): number;
+        /** The skin vertex buffer's contents (SKIN_STRIDE_BYTES per vertex). */
+        vertexData(): Uint8Array<ArrayBuffer>;
+        /** The joint objects for drawing this skin on `owner`, by path; null where a path doesn't resolve. */
+        resolve(owner: GameObject): (Transform | null)[];
+        /**
+         * Writes the palette (16 floats per joint) at `offset` of `out`: each joint's world matrix times its inverse bind
+         * matrix, in the space of `ownerWorld`. A missing joint keeps its vertices in the bind pose.
+         */
+        palette(ownerWorld: Readonly<Mat4>, joints: readonly (Transform | null)[], out: Float32Array, offset: number): void;
+        /**
+         * The box around the mesh posed by the palette at `offset` of `palette`, in the owner's space: the union of the
+         * joints' boxes. False (bounds untouched) when no joint moves any vertex.
+         */
+        bounds(palette: Float32Array, offset: number, min: Vec3, max: Vec3): boolean;
+    }
+    /** Where a skinned renderer's palettes are in SkinPalettes.data (in matrices), and its posed bounds in its own space. */
+    export interface SkinDraw {
+        first: number;
+        /** The previous frame's palette, for motion vectors; `first` when there is none. */
+        previous: number;
+        min: Vec3;
+        max: Vec3;
+    }
+    /** The frame's joint matrices: a palette per skinned renderer, then the previous frame's ones. */
+    export class SkinPalettes {
+        /** 16 floats per matrix; `count` matrices are valid. */
+        data: Float32Array<ArrayBuffer>;
+        count: number;
+        private frame;
+        private readonly entries;
+        /**
+         * Computes the palettes of the skinned renderers among `renderers`. With `previous`, the ones they had last frame
+         * follow (a renderer that wasn't drawn then gets its current one).
+         */
+        prepare(renderers: readonly MeshRenderer[], previous: boolean): void;
+        /** A skinned renderer's palettes and bounds this frame (after prepare()), or null. */
+        get(r: MeshRenderer): SkinDraw | null;
+        private reserve;
+    }
+    /** The object at `path` from `from`: child names separated by '/', '..' for the parent, '' or '.' for itself. */
+    export function resolvePath(from: GameObject, path: string): GameObject | null;
+    /** The path from `from` to `to` that resolvePath() follows back, or null when they aren't in the same hierarchy. */
+    export function relativePath(from: GameObject, to: GameObject): string | null;
+}
 declare module "messier/engine/animation" {
     import type { ResourceRef } from "messier/engine/mesh";
     import type { GameObject } from "messier/engine/scene";
@@ -1967,6 +1968,8 @@ declare module "messier/engine/serialize" {
         visible: boolean;
         castShadows: boolean;
         mesh?: ResourceRef;
+        /** A weight per morph target of the mesh. */
+        morphWeights?: number[];
         /** Material fields plus `texture` (a ref). */
         material?: Json;
         light?: Json;
@@ -2386,83 +2389,162 @@ declare module "messier/engine/scene" {
         _groupRemove(name: string, obj: GameObject): void;
     }
 }
-declare module "messier/engine/skin" {
-    import { type Mat4, type Vec3 } from "messier/engine/math";
-    import type { GameObject } from "messier/engine/scene";
+declare module "messier/engine/component" {
+    import type { GameObject, Scene } from "messier/engine/scene";
     import type { Transform } from "messier/engine/transform";
-    import type { MeshRenderer } from "messier/engine/meshRenderer";
-    /** Joints that move each vertex, at most. */
-    export const MAX_INFLUENCES = 4;
-    /** Bytes per vertex of a skinned mesh's second vertex buffer: joint indices (4 × uint16), then weights (4 × float32). */
-    export const SKIN_STRIDE_BYTES = 24;
-    export class Skin {
-        /** Each joint's path from the object that draws the mesh: child names separated by '/', '..' for the parent. */
-        readonly joints: string[];
-        /** 16 floats per joint: from the mesh's space at bind time into the joint's space. */
-        readonly inverseBindMatrices: Float32Array<ArrayBuffer>;
-        /** MAX_INFLUENCES joint indices per vertex. */
-        readonly jointIndices: Uint16Array<ArrayBuffer>;
-        /** MAX_INFLUENCES weights per vertex, summing to 1. */
-        readonly jointWeights: Float32Array<ArrayBuffer>;
+    /** A concrete component class that addComponent() can construct. */
+    export type ComponentType<T extends Component> = new () => T;
+    /** Any component class, including abstract ones like Behaviour, for lookups and queries. */
+    export type ComponentClass<T extends Component> = abstract new (...args: never[]) => T;
+    type DataKeys<T> = {
+        [K in keyof T]: T[K] extends (...args: never[]) => unknown ? never : K;
+    }[keyof T];
+    /** Initial field values for addComponent(), applied before the component is attached (so before awake). */
+    export type ComponentInit<T> = Partial<Pick<T, DataKeys<T>>>;
+    /**
+     * Base class of everything attached to a GameObject (except its Transform). A component is *live* while it's
+     * enabled and its object is active in the hierarchy of a scene; live components are listed by Scene.query().
+     */
+    export abstract class Component {
+        private _gameObject;
+        private _enabled;
+        _registeredIn: Scene | null;
+        _destroyed: boolean;
+        /** The object this component is attached to. Throws before it's attached (e.g. in field initializers). */
+        get gameObject(): GameObject;
+        /** Whether the component is attached to an object. */
+        get attached(): boolean;
+        get transform(): Transform;
+        get enabled(): boolean;
+        set enabled(v: boolean);
+        /** Enabled, attached to an object that is active in a scene's hierarchy, and not destroyed. */
+        get isActiveAndEnabled(): boolean;
+        /** True from the moment the component (or its object) is destroyed. */
+        get isDestroyed(): boolean;
         /**
-         * Per joint, six floats: the box (min xyz, max xyz) of the vertices it moves, in the bind pose. Empty (min > max)
-         * for joints that move nothing. Each transformed by its palette matrix (which moves those vertices rigidly), their
-         * union bounds the posed mesh (culling).
+         * A detached copy for GameObject.clone()/instantiate(). The default constructs the same class and copies own
+         * enumerable fields that don't start with `_`: arrays and typed arrays one level deep (vectors), Signals as new
+         * empty signals (a copy has its own listeners), other objects shared. Override it when a component holds state
+         * that needs deeper copies.
          */
-        readonly jointBounds: Float32Array<ArrayBuffer>;
-        private _vertexData;
+        clone(): Component;
+        /** Public fields only, so components can be logged and stringified (the owner link would be circular). */
+        toJSON(): Record<string, unknown>;
+        /** Called once when the destruction completes (after onDestroy for behaviours). */
+        _disposed(): void;
+        /** Called by GameObject when this component is attached to or detached from it. */
+        _setOwner(obj: GameObject | null): void;
         /**
-         * `vertices` are the mesh's interleaved vertices (`stride` floats each, position first), for the joint bounds.
-         * Weights are normalized; indices out of range lose their weight.
+         * Re-evaluates whether the component should be listed in its scene (and, for behaviours, which lifecycle callbacks
+         * are due). Called whenever enabled, the object's active state, its scene or the destroyed flag may have changed.
          */
-        constructor(joints: string[], inverseBindMatrices: Float32Array<ArrayBuffer> | null, jointIndices: Uint16Array<ArrayBuffer>, jointWeights: Float32Array<ArrayBuffer>, vertices: ArrayLike<number>, stride: number);
-        get jointCount(): number;
-        /** The skin vertex buffer's contents (SKIN_STRIDE_BYTES per vertex). */
-        vertexData(): Uint8Array<ArrayBuffer>;
-        /** The joint objects for drawing this skin on `owner`, by path; null where a path doesn't resolve. */
-        resolve(owner: GameObject): (Transform | null)[];
-        /**
-         * Writes the palette (16 floats per joint) at `offset` of `out`: each joint's world matrix times its inverse bind
-         * matrix, in the space of `ownerWorld`. A missing joint keeps its vertices in the bind pose.
-         */
-        palette(ownerWorld: Readonly<Mat4>, joints: readonly (Transform | null)[], out: Float32Array, offset: number): void;
-        /**
-         * The box around the mesh posed by the palette at `offset` of `palette`, in the owner's space: the union of the
-         * joints' boxes. False (bounds untouched) when no joint moves any vertex.
-         */
-        bounds(palette: Float32Array, offset: number, min: Vec3, max: Vec3): boolean;
+        _sync(): void;
     }
-    /** Where a skinned renderer's palettes are in SkinPalettes.data (in matrices), and its posed bounds in its own space. */
-    export interface SkinDraw {
-        first: number;
-        /** The previous frame's palette, for motion vectors; `first` when there is none. */
-        previous: number;
+}
+declare module "messier/engine/meshRenderer" {
+    import { Component } from "messier/engine/component";
+    import type { Material } from "messier/engine/material";
+    import type { Mesh } from "messier/engine/mesh";
+    import { Transform } from "messier/engine/transform";
+    /**
+     * Draws a mesh with a material at its object's transform. Needs both to draw. A skinned mesh (mesh.skin) follows the
+     * joints its skin names, found from this object (see skin.ts).
+     */
+    export class MeshRenderer extends Component {
+        mesh: Mesh | null;
+        material: Material | null;
+        castShadows: boolean;
+        /** A weight per morph target of the mesh (mesh.morph), sized to it by syncMorphWeights(); empty without targets. */
+        morphWeights: number[];
+        private _joints;
+        private _jointsSkin;
+        private _jointsVersion;
+        /** The joint objects of the mesh's skin (null where a path doesn't resolve); empty for rigid meshes. */
+        get joints(): readonly (Transform | null)[];
+        /**
+         * The morph weights, first sized to the mesh's targets (the mesh's default weights when the count differs, e.g. a
+         * new mesh). Kept in place otherwise, so animations and the inspector write into the live array.
+         */
+        syncMorphWeights(): number[];
+        /** Shares the mesh and copies the material, so per-object material edits stay per object. */
+        clone(): MeshRenderer;
+    }
+}
+declare module "messier/engine/morph" {
+    import type { Vec3 } from "messier/engine/math";
+    import type { MeshRenderer } from "messier/engine/meshRenderer";
+    /** Floats per vertex per target in the delta buffer: position offset (xyz, 0) and normal offset (xyz, 0). */
+    export const MORPH_DELTA_FLOATS = 8;
+    export class MorphTargets {
+        /** A name per target (glTF's `extras.targetNames`, or "Target n"). */
+        readonly names: string[];
+        /** Weights a renderer starts with (glTF's mesh weights). */
+        readonly defaultWeights: number[];
+        /** Per vertex, then per target: MORPH_DELTA_FLOATS floats. The layout the shader reads. */
+        readonly deltas: Float32Array<ArrayBuffer>;
+        readonly vertexCount: number;
+        /** Per target, the box of its position offsets (min xyz, max xyz), to bound the morphed mesh. */
+        readonly deltaBounds: Float32Array<ArrayBuffer>;
+        /**
+         * `positions` and `normals` hold one array per target with 3 floats per vertex (a missing normals array means the
+         * target leaves normals alone).
+         */
+        constructor(names: string[], positions: ArrayLike<number>[], normals: (ArrayLike<number> | null)[], vertexCount: number, defaultWeights?: number[]);
+        get count(): number;
+        /** The target with this name, or -1. */
+        indexOf(name: string): number;
+        /**
+         * A box around the mesh (`min`, `max`: its own bounds) morphed by `weights`, written into `outMin` / `outMax`: each
+         * weighted target can move vertices at most by its offsets' box.
+         */
+        bounds(min: Readonly<Vec3>, max: Readonly<Vec3>, weights: readonly number[], outMin: Vec3, outMax: Vec3): void;
+        /**
+         * Morphs interleaved vertices (`stride` floats each: position, then normal) by `weights` into `out`. What the vertex
+         * shader does, for raycasts and tests.
+         */
+        apply(vertices: ArrayLike<number>, stride: number, weights: readonly number[], out: Float32Array): Float32Array;
+    }
+    /** Where a morphing renderer's data is this frame, and its morphed bounds in its own space. */
+    export interface MorphDraw {
+        /** First vec4f of its mesh's deltas (Object.skin.z). */
+        deltas: number;
+        /** Index of its weight record (Object.skin.w). */
+        weights: number;
         min: Vec3;
         max: Vec3;
     }
-    /** The frame's joint matrices: a palette per skinned renderer, then the previous frame's ones. */
-    export class SkinPalettes {
-        /** 16 floats per matrix; `count` matrices are valid. */
-        data: Float32Array<ArrayBuffer>;
-        count: number;
+    /** The frame's morph data: the deltas of every mesh drawn with targets (kept across frames) and the instances' weights. */
+    export class MorphBuffers {
+        /** The packed deltas. Meshes are only added at the end, so `uploads` say what changed; a repack sets `repacked`. */
+        deltas: Float32Array<ArrayBuffer>;
+        /** vec4fs of `deltas` in use. */
+        deltaCount: number;
+        /** Meshes' delta ranges (in floats) written since the last frame, to upload; with `repacked`, upload everything. */
+        readonly uploads: [number, number][];
+        repacked: boolean;
+        /** Weight records: at 0 an unused 0; then per morphing instance its target count, its weights, its last weights. */
+        weights: Float32Array<ArrayBuffer>;
+        weightCount: number;
         private frame;
+        private readonly offsets;
+        private readonly lastUsed;
         private readonly entries;
         /**
-         * Computes the palettes of the skinned renderers among `renderers`. With `previous`, the ones they had last frame
-         * follow (a renderer that wasn't drawn then gets its current one).
+         * Lays out the morphing renderers among `renderers` (those whose mesh has targets and with any nonzero weight, now
+         * or last frame). With `previous`, the last weights are the previous frame's; otherwise the current ones.
          */
         prepare(renderers: readonly MeshRenderer[], previous: boolean): void;
-        /** A skinned renderer's palettes and bounds this frame (after prepare()), or null. */
-        get(r: MeshRenderer): SkinDraw | null;
-        private reserve;
+        /** A renderer's morph data this frame (after prepare()), or null when it doesn't morph. */
+        get(r: MeshRenderer): MorphDraw | null;
+        /** Gives every live target set a place in `deltas`: new ones at the end, or a repack of the live ones when full. */
+        private place;
+        private write;
+        private reserveWeights;
     }
-    /** The object at `path` from `from`: child names separated by '/', '..' for the parent, '' or '.' for itself. */
-    export function resolvePath(from: GameObject, path: string): GameObject | null;
-    /** The path from `from` to `to` that resolvePath() follows back, or null when they aren't in the same hierarchy. */
-    export function relativePath(from: GameObject, to: GameObject): string | null;
 }
 declare module "messier/engine/mesh" {
     import { type Vec3 } from "messier/engine/math";
+    import type { MorphTargets } from "messier/engine/morph";
     import type { Skin } from "messier/engine/skin";
     /** Floats per vertex: position(3) + normal(3) + uv(2). */
     export const VERTEX_STRIDE_FLOATS = 8;
@@ -2501,6 +2583,8 @@ declare module "messier/engine/mesh" {
         ref: ResourceRef | null;
         /** Joint influences when the mesh follows a skeleton (skin.ts); null for rigid meshes. */
         skin: Skin | null;
+        /** Blend shapes the mesh's renderers weight (morph.ts); null when it has none. */
+        morph: MorphTargets | null;
         constructor(name: string, vertices: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>);
         get vertexCount(): number;
         get triangleCount(): number;
@@ -2810,6 +2894,7 @@ declare module "messier/engine/batching" {
     import { type Material } from "messier/engine/material";
     import type { MeshRenderer } from "messier/engine/meshRenderer";
     import type { SkinPalettes } from "messier/engine/skin";
+    import type { MorphBuffers } from "messier/engine/morph";
     /** Floats per instance: the Object struct of meshData.wgsl (model, normal matrix, previous model, skin offsets). */
     export const OBJECT_FLOATS = 52;
     /** One instanced draw. */
@@ -2833,6 +2918,8 @@ declare module "messier/engine/batching" {
         objectCount: number;
         /** The skinned renderers' palettes this frame (prepared before build()), or null when none are skinned. */
         skins: SkinPalettes | null;
+        /** The morphing renderers' weights this frame (prepared before build()), or null when none morph. */
+        morphs: MorphBuffers | null;
         /** Instances the camera draws (opaque and blended), and the ones of all the shadow views. */
         mainInstances: number;
         shadowInstances: number;
@@ -2858,6 +2945,8 @@ declare module "messier/engine/batching" {
          * drawn in every view.
          */
         build(renderers: readonly MeshRenderer[], viewProj: Readonly<Mat4>, eye: Readonly<Vec3>, shadowViews?: readonly Readonly<Mat4>[], cull?: boolean): void;
+        /** The posed bounds of a skinned renderer, or the morphed ones (a skinned and morphing one uses its pose's). */
+        private boundsOf;
         private add;
         /** Writes the batches' instances into the object array and publishes them. */
         private emit;
@@ -3209,6 +3298,11 @@ declare module "messier/engine/renderer" {
         private jointBuffer;
         private jointCapacity;
         private readonly skins;
+        /** Morph target deltas (the object group's binding 2, kept across frames) and morphing instances' weights (3). */
+        private morphDeltaBuffer;
+        private morphWeightBuffer;
+        private morphWeightCapacity;
+        private readonly morphs;
         private readonly drawList;
         private overlayBuffer;
         private overlayCapacity;
@@ -3236,7 +3330,10 @@ declare module "messier/engine/renderer" {
         private ensureTexture;
         private generateMips;
         private prepareMaterial;
-        /** The object and joint storage buffers, grown to hold `objects` instances and `joints` matrices. */
+        /**
+         * The object, joint and morph storage buffers, grown to hold `objects` instances, `joints` matrices and the morph
+         * data (the delta buffer follows MorphBuffers.deltas' size).
+         */
         private ensureObjectCapacity;
         private uploadOverlay;
         /**
@@ -3780,6 +3877,7 @@ declare module "messier/engine/index" {
     export * from "messier/engine/component";
     export * from "messier/engine/meshRenderer";
     export * from "messier/engine/skin";
+    export * from "messier/engine/morph";
     export * from "messier/engine/animation";
     export * from "messier/engine/animatedFields";
     export * from "messier/engine/animFile";
