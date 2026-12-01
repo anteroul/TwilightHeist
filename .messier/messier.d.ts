@@ -1680,6 +1680,7 @@ declare module "messier/engine/animator" {
     import { Component } from "messier/engine/component";
     import type { Scene } from "messier/engine/scene";
     import { Signal } from "messier/engine/signal";
+    import { type Vec3 } from "messier/engine/math";
     export const ANIMATOR_PARAMETER_TYPES: readonly ["float", "int", "bool", "trigger"];
     export type AnimatorParameterType = (typeof ANIMATOR_PARAMETER_TYPES)[number];
     /** A value the state machine's conditions, blend trees and speeds read; scripts set it (setFloat, setTrigger…). */
@@ -1751,7 +1752,7 @@ declare module "messier/engine/animator" {
         transitions?: AnimatorTransition[];
     }
     /** Fields saved with a scene (the clips are saved as refs, the parameters and layers as they are). */
-    export const ANIMATOR_FIELDS: readonly ["clip", "speed", "loop", "playOnStart"];
+    export const ANIMATOR_FIELDS: readonly ["clip", "speed", "loop", "playOnStart", "rootMotion", "rootBone"];
     type AnimatorInit = Partial<Pick<Animator, (typeof ANIMATOR_FIELDS)[number] | 'clips' | 'parameters' | 'layers'>>;
     /** What a layer is playing: stateInfo()'s answer. */
     export interface AnimatorStateInfo {
@@ -1783,6 +1784,13 @@ declare module "messier/engine/animator" {
          * every layer enters its default state, or without states the base layer plays `clip`.
          */
         playOnStart: boolean;
+        /**
+         * Root motion: the root bone's movement across the ground moves this object instead (and the bone stays in place
+         * there), so a walk cycle walks. Scripts turn the object; the clips' turning isn't taken out.
+         */
+        rootMotion: boolean;
+        /** The root bone's path from this object; '' picks the shallowest object a clip moves (by position) below this one. */
+        rootBone: string;
         parameters: AnimatorParameter[];
         /** The first is the base layer. */
         layers: AnimatorLayer[];
@@ -1820,7 +1828,13 @@ declare module "messier/engine/animator" {
         private _wsum;
         private _touched;
         private _covered;
+        private readonly _rootDelta;
+        private _autoRoot;
         constructor(init?: AnimatorInit);
+        /** With rootMotion, how far the last update moved the object, in its parent's space (0 otherwise). */
+        get rootMotionDelta(): Readonly<Vec3>;
+        /** The path of the bone root motion follows, or null when there's none (no clip moves an object below this one). */
+        get rootBonePath(): string | null;
         /** The clip the base layer is playing (or last played; a blend tree's heaviest), or null. */
         get current(): AnimationClip | null;
         /** The base layer is playing something that hasn't reached its end, and the animator isn't paused. */
@@ -1891,6 +1905,14 @@ declare module "messier/engine/animator" {
         _start(): boolean;
         /** Moves every layer's playheads and crossfades on by `dt` seconds (times speed), takes transitions and applies the pose. */
         _advance(dt: number): void;
+        /**
+         * Root motion: moves this object by the ground part of the root bone's displacement over the base layer's last step
+         * (each playback's clips weighted like the pose; rt.playbacks before the fade moved their weights, `starts` their
+         * clocks before the step).
+         */
+        private _moveRoot;
+        /** From `bone`'s parent's space into this object's local space. */
+        private _boneToLocal;
         /** Collects the events of `p`'s heaviest clip that its playhead passed since `start` (normalized, loops included). */
         private _passEvents;
         /** Emits an event and calls the method of its name on the object's live behaviours (not one Behaviour itself has). */
@@ -1913,6 +1935,11 @@ declare module "messier/engine/animator" {
         /** Each channel's slot: a transform slot (≥ 0), a field slot f as −2 − f, or −1 where it doesn't resolve. */
         private _bind;
         private _bindFieldSlot;
+        /**
+         * Root motion: in the pose, puts the root bone back where its rest pose has it across the ground (this object's x and
+         * z), keeping the animated height. Not while previewing: the editor shows clips as they are.
+         */
+        private _pinRoot;
         private _evaluate;
     }
     /**
