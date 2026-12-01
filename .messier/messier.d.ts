@@ -526,7 +526,8 @@ declare module "messier/engine/behaviours" {
         _sync(): void;
         /** Calls a hook, turning an exception into a failure report instead of breaking the frame. */
         _invoke(hook: Hook): void;
-        _fail(err: unknown, hook: Hook): void;
+        /** Pauses the behaviour after `hook` (a lifecycle hook, or an animation event handler) threw, and reports it. */
+        _fail(err: unknown, hook: string): void;
         /** Forgets lifecycle state so the next run starts with awake() again. */
         _resetLifecycle(): void;
     }
@@ -1022,110 +1023,229 @@ declare module "messier/engine/profiler" {
     /** The engine's profiler. Engine.step and the renderer report to it; add your own sections with begin()/end(). */
     export const profiler: Profiler;
 }
-declare module "messier/engine/animation" {
-    import { Component } from "messier/engine/component";
-    import type { ResourceRef } from "messier/engine/mesh";
-    import type { GameObject, Scene } from "messier/engine/scene";
-    import { Transform } from "messier/engine/transform";
-    export type AnimatedProperty = 'position' | 'rotation' | 'scale';
-    export type Interpolation = 'linear' | 'step' | 'cubic';
-    export interface AnimationChannel {
-        /** Path from the animator's object to the animated one ('' is the animator's own object). */
-        path: string;
-        property: AnimatedProperty;
-        interpolation: Interpolation;
-        /** Key times in seconds, ascending. */
-        times: Float32Array;
-        /** 3 values per key (4 for rotations). Cubic keys hold an in-tangent, the value and an out-tangent, in that order. */
-        values: Float32Array;
+declare module "messier/engine/sfx" {
+    export type SfxWave = 'square' | 'saw' | 'sine' | 'triangle' | 'noise';
+    export const SFX_WAVES: readonly SfxWave[];
+    export interface SfxParams {
+        wave: SfxWave;
+        /** Start pitch in Hz (for noise: how fast the noise changes). */
+        frequency: number;
+        /** Pitch change in octaves per second (negative falls). */
+        slide: number;
+        /** Seconds: rise to full volume, hold, then fade to silence. The clip is as long as the three together. */
+        attack: number;
+        sustain: number;
+        decay: number;
+        /** 0–1: extra volume at the start of the sustain, falling off over it. */
+        punch: number;
+        /** Vibrato depth (fraction of the pitch) and speed (Hz). */
+        vibratoDepth: number;
+        vibratoSpeed: number;
+        /** Square wave: fraction of each cycle that is high (0.5 is a plain square), and its change per second. */
+        duty: number;
+        dutySweep: number;
+        /** Pitch multiplier applied after `arpeggioTime` seconds (1 or a time of 0: none). Coins and power-ups use it. */
+        arpeggio: number;
+        arpeggioTime: number;
+        /** Restarts the pitch sweep every this many seconds (0: never). */
+        repeat: number;
+        /** Low-pass cutoff in Hz (0: off). */
+        lowpass: number;
+        /** 0–1. */
+        volume: number;
+        /** Noise seed. */
+        seed: number;
     }
-    export class AnimationClip {
+    export const SFX_DEFAULTS: Readonly<SfxParams>;
+    /** Ready-made effects. Use one as is, or spread it and change a field: `{ ...SFX_PRESETS.laser, frequency: 900 }`. */
+    export const SFX_PRESETS: {
+        coin: Readonly<SfxParams>;
+        laser: Readonly<SfxParams>;
+        explosion: Readonly<SfxParams>;
+        hit: Readonly<SfxParams>;
+        jump: Readonly<SfxParams>;
+        powerup: Readonly<SfxParams>;
+        blip: Readonly<SfxParams>;
+        select: Readonly<SfxParams>;
+        thump: Readonly<SfxParams>;
+        /** A seamless one-second loop: an engine or machine drone. */
+        hum: Readonly<SfxParams>;
+    };
+    export type SfxPresetName = keyof typeof SFX_PRESETS;
+    /** The parameters as the number list a clip ref stores. */
+    export function packSfx(p: Readonly<SfxParams>): number[];
+    /** Reads a packed list; missing or invalid entries keep their defaults. */
+    export function unpackSfx(values: readonly number[]): SfxParams;
+    /** Renders mono samples at `sampleRate`. */
+    export function renderSfx(params: Readonly<SfxParams>, sampleRate?: number): Float32Array<ArrayBuffer>;
+    /** A variation of `params`: every number nudged by up to ±`amount` (a fraction), deterministic for a seed. */
+    export function mutateSfx(params: Readonly<SfxParams>, seed: number, amount?: number): SfxParams;
+}
+declare module "messier/engine/audioClip" {
+    import { type SfxParams } from "messier/engine/sfx";
+    /**
+     * Where a clip comes from, so a saved scene can rebuild it: the sound file of an imported project asset, or the
+     * synthesizer parameters (`packSfx`) of a generated effect.
+     */
+    export type ClipRef = {
+        asset: string;
+        index: number;
+    } | {
+        sfx: number[];
+    };
+    /** A sound: sample data (one or two channels) at a sample rate. Clips are immutable, so objects share them freely. */
+    export class AudioClip {
+        /** Source of the clip, or null when it was made at runtime from raw samples and can't be saved. */
+        ref: ClipRef | null;
+        /** The Web Audio buffer, created on first play. */
+        _buffer: AudioBuffer | null;
         readonly name: string;
-        readonly channels: AnimationChannel[];
-        /** Seconds: the last key of any channel. */
-        readonly duration: number;
-        /** The n-th animation of an imported model (see tagAssetResources), or null when built at runtime. */
-        ref: ResourceRef | null;
-        constructor(name: string, channels: AnimationChannel[]);
-        /** The transform each channel animates, from `root`; null where a path doesn't resolve. */
-        bind(root: GameObject): (Transform | null)[];
-        /** Poses `targets` (from bind()) as the clip has them at `time` (seconds, clamped to the clip). */
-        sample(time: number, targets: readonly (Transform | null)[]): void;
-    }
-    /** The value of `channel` at `time` (clamped to its keys), written into `out`. */
-    export function sampleChannel(channel: AnimationChannel, time: number, out?: number[]): number[];
-    /** Fields saved with a scene (the clips are saved as refs). */
-    export const ANIMATOR_FIELDS: readonly ["clip", "speed", "loop", "playOnStart"];
-    type AnimatorInit = Partial<Pick<Animator, (typeof ANIMATOR_FIELDS)[number] | 'clips'>>;
-    /**
-     * Plays animation clips on its object and the objects under it. Clips only play while the scene runs (Play in the
-     * editor, or a built game). Imported models with animations get one on their root, with every clip of the file.
-     */
-    export class Animator extends Component {
-        clips: AnimationClip[];
-        /** The clip playOnStart plays, by name ('' or a missing name: the first). */
-        clip: string;
-        /** Playback speed: 2 is twice as fast, negative plays backwards, 0 holds the pose. */
-        speed: number;
-        /** Starts over at the end; otherwise the clip holds its last pose and stops. */
-        loop: boolean;
-        /** Plays `clip` whenever the animator becomes live in a running scene: when Play starts, or when its object is activated. */
-        playOnStart: boolean;
-        _current: AnimationClip | null;
-        _time: number;
-        _playing: boolean;
-        _autoplayed: boolean;
-        private readonly _bindings;
-        constructor(init?: AnimatorInit);
-        /** The clip playing (or last played), or null. */
-        get current(): AnimationClip | null;
-        get isPlaying(): boolean;
-        /** Seconds into the current clip. Setting it seeks: the pose follows at the next update. */
-        get time(): number;
-        set time(t: number);
-        /** A clip of this animator by name, or null. */
-        getClip(name: string): AnimationClip | null;
+        readonly channels: readonly Float32Array<ArrayBuffer>[];
+        readonly sampleRate: number;
+        constructor(name: string, channels: Float32Array<ArrayBuffer>[], sampleRate: number);
+        /** Length in seconds. */
+        get duration(): number;
         /**
-         * Plays a clip by name (default: `clip`, or the first) from `time` seconds. Returns false, changing nothing, when
-         * there is no such clip.
+         * A synthesized sound effect (see `SFX_PRESETS`). The same parameters give the same clip instance, so calling this
+         * every time a sound plays is cheap.
          */
-        play(name?: string, time?: number): boolean;
-        /** Stops playing; the objects keep the pose they're in. */
+        static synth(params: Readonly<SfxParams> | readonly number[], name?: string): AudioClip;
+        /** The synthesizer parameters of a clip made by `synth()`, or null for other clips. */
+        get sfx(): SfxParams | null;
+        /** Copies a decoded Web Audio buffer. */
+        static fromAudioBuffer(buffer: AudioBuffer, name: string): AudioClip;
+    }
+}
+declare module "messier/engine/audio" {
+    import type { AudioClip } from "messier/engine/audioClip";
+    import type { Camera } from "messier/engine/camera";
+    import type { Component } from "messier/engine/component";
+    import type { Scene } from "messier/engine/scene";
+    import type { Vec3 } from "messier/engine/math";
+    /** Options for `audio.play()`. */
+    export interface PlayOptions {
+        /** 0 and up (1 = as recorded). */
+        volume?: number;
+        /** Playback speed: 2 is an octave up and twice as fast. */
+        pitch?: number;
+        loop?: boolean;
+        /** World position: the sound is panned and fades with distance from the listener (and follows `owner`, if given). Omit for a 2D sound. */
+        position?: Readonly<Vec3>;
+        /** Positional sounds: full volume up to this distance... */
+        minDistance?: number;
+        /** ...fading to silence at this one. */
+        maxDistance?: number;
+        /**
+         * The component the sound belongs to (an AudioSource). A positional sound follows its object, and the sound stops
+         * when the component stops being live in the active, running scene (disabled, destroyed, or its scene unloaded).
+         */
+        owner?: Component;
+    }
+    /** One playing sound. */
+    export class AudioVoice {
+        /** Set when the sound finished or was stopped. */
+        ended: boolean;
+        readonly owner: Component | null;
+        readonly loop: boolean;
+        readonly startedAt: number;
+        readonly _node: AudioBufferSourceNode;
+        readonly _gain: GainNode;
+        readonly _panner: PannerNode | null;
+        constructor(node: AudioBufferSourceNode, gain: GainNode, panner: PannerNode | null, owner: Component | null, loop: boolean, startedAt: number);
+        get playing(): boolean;
+        set volume(v: number);
+        set pitch(v: number);
         stop(): void;
-        /** Poses the objects as the current clip has them at `time`. */
-        sample(): void;
-        /** Moves the playhead by `dt` seconds (times speed) and applies the pose. */
-        _advance(dt: number): void;
-        _sync(): void;
+        _setPosition(p: Readonly<Vec3>): void;
     }
     /**
-     * Per frame, while `scene` runs: starts `playOnStart` animators that just became live, then advances every live one
-     * by `dt` seconds.
+     * Sound output, through the Web Audio API. Browsers only let a page start audio after the user interacted with it,
+     * and the engine never listens to the page itself: the host (the editor, or a built game) calls `resume()` from
+     * its key and pointer handlers. Until then, and wherever there is no Web Audio (Node), `play()` does nothing and
+     * returns null. `Engine.step` calls `update()` every frame to move the listener with the camera being rendered.
      */
-    export function updateAnimators(scene: Scene, dt: number): void;
+    export class AudioSystem {
+        private ctx;
+        private master;
+        private readonly voices;
+        private volume;
+        private mute;
+        /** Whether this environment has Web Audio at all. */
+        get supported(): boolean;
+        /** True once the context exists and runs (after the first user interaction): sounds are audible. */
+        get ready(): boolean;
+        /** The Web Audio context, once `resume()` created it. */
+        get context(): AudioContext | null;
+        get masterVolume(): number;
+        set masterVolume(v: number);
+        get muted(): boolean;
+        set muted(v: boolean);
+        /** Sounds playing now. */
+        get activeVoices(): number;
+        /** Creates or resumes the audio context. Call it from a user gesture (key or pointer event). */
+        resume(): void;
+        /** Decodes a sound file (wav, mp3, ogg…). Works before `resume()`; fails where there is no Web Audio. */
+        decode(data: ArrayBuffer): Promise<AudioBuffer>;
+        /** Plays a clip once (or looping). Returns null when audio isn't running yet or the clip is empty. */
+        play(clip: AudioClip, options?: PlayOptions): AudioVoice | null;
+        /** Stops every sound. */
+        stopAll(): void;
+        /**
+         * Per frame: places the listener at `view`, moves positional sounds with their owners, and stops sounds whose owner
+         * left the running `scene`.
+         */
+        update(scene: Scene, view: Camera): void;
+        private prune;
+        private applyVolume;
+    }
+    /** The engine's sound output. */
+    export const audio: AudioSystem;
 }
-declare module "messier/engine/data" {
-    export type Json = Record<string, unknown>;
-    export function isObject(v: unknown): v is Json;
-    /** Copies `keys` from `src` onto `target` when the value has the same type as the target's current one (numbers must be finite). */
-    export function assignKnown<T extends object>(target: T, src: unknown, keys: readonly (keyof T & string)[]): T;
-    /** Plain-data copy of `keys` (arrays are copied). */
-    export function pickData<T extends object>(src: T, keys: readonly (keyof T & string)[]): Json;
-}
-declare module "messier/engine/sceneFormat" {
-    import { type Json } from "messier/engine/data";
-    export const SCENE_FORMAT = "messier-scene";
-    export const PREFAB_FORMAT = "messier-prefab";
-    /** Version of scene and prefab files. Bump it, with a migration, for changes that old readers would misread. */
-    export const SCENE_VERSION = 3;
-    /** Calls `fn` for every object of a scene or prefab document: top-level ones, children, objects added to instances. */
-    export function forEachObject(doc: Json, fn: (obj: Json) => void): void;
+declare module "messier/engine/audioSource" {
+    import { type AudioVoice } from "messier/engine/audio";
+    import type { AudioClip } from "messier/engine/audioClip";
+    import { Component } from "messier/engine/component";
+    import type { Scene } from "messier/engine/scene";
+    /** Fields saved with a scene (the clip is saved as a ref). Keep in sync with clone(). */
+    export const AUDIO_SOURCE_FIELDS: readonly ["volume", "pitch", "loop", "playOnStart", "spatial", "minDistance", "maxDistance"];
+    type AudioSourceInit = Partial<Pick<AudioSource, (typeof AUDIO_SOURCE_FIELDS)[number] | 'clip'>>;
     /**
-     * `data` as a current-version document of `format` ('messier-scene' or 'messier-prefab'): itself when it is current,
-     * else an upgraded copy. Throws when it isn't such a document or was saved by a newer version. `what` names it in
-     * errors ('scene', 'prefab').
+     * Plays a clip from its object. Sounds only play while the scene runs (Play in the editor, or a built game), and stop
+     * when the source is disabled, its object is deactivated or destroyed, or another scene loads. A `spatial` source is
+     * heard from where its object is, relative to the camera being rendered.
      */
-    export function upgradeDocument(data: unknown, format: string, what: string): Json;
+    export class AudioSource extends Component {
+        clip: AudioClip | null;
+        /** 0 and up. */
+        volume: number;
+        /** Playback speed: 2 is an octave up. */
+        pitch: number;
+        loop: boolean;
+        /** Plays whenever the source becomes live in a running scene: when Play starts, or when its object is activated. */
+        playOnStart: boolean;
+        /** Positional: panned and fading with distance. Off: the same everywhere (music, UI sounds). */
+        spatial: boolean;
+        /** Spatial: full volume up to this distance, fading to silence at maxDistance. */
+        minDistance: number;
+        maxDistance: number;
+        _voice: AudioVoice | null;
+        _autoplayed: boolean;
+        constructor(init?: AudioSourceInit);
+        /** Whether the source's own sound (from play()) is playing. One-shots don't count. */
+        get isPlaying(): boolean;
+        /** Plays the clip from the start, replacing what play() started before. */
+        play(): void;
+        stop(): void;
+        /** Plays a clip (default: this source's) once over whatever is playing; several can overlap: shots, footsteps, impacts. */
+        playOneShot(clip?: AudioClip | null, volumeScale?: number): void;
+        _start(clip: AudioClip, volumeScale: number, loop: boolean): AudioVoice | null;
+    }
+    /**
+     * Per frame, for the active scene: starts `playOnStart` sources each time they become live (enabled, active, in the
+     * running scene) once audio runs, so a looping sound that was due before the first user interaction still starts.
+     * Also applies volume and pitch changes to playing sounds.
+     */
+    export function updateAudioSources(scene: Scene): void;
 }
 declare module "messier/engine/font" {
     /** Pixels per em at which glyphs are rasterized into the atlas. */
@@ -1447,234 +1567,369 @@ declare module "messier/engine/shapes2d" {
         localBounds(): [number, number, number, number];
     }
 }
-declare module "messier/engine/sfx" {
-    export type SfxWave = 'square' | 'saw' | 'sine' | 'triangle' | 'noise';
-    export const SFX_WAVES: readonly SfxWave[];
-    export interface SfxParams {
-        wave: SfxWave;
-        /** Start pitch in Hz (for noise: how fast the noise changes). */
-        frequency: number;
-        /** Pitch change in octaves per second (negative falls). */
-        slide: number;
-        /** Seconds: rise to full volume, hold, then fade to silence. The clip is as long as the three together. */
-        attack: number;
-        sustain: number;
-        decay: number;
-        /** 0–1: extra volume at the start of the sustain, falling off over it. */
-        punch: number;
-        /** Vibrato depth (fraction of the pitch) and speed (Hz). */
-        vibratoDepth: number;
-        vibratoSpeed: number;
-        /** Square wave: fraction of each cycle that is high (0.5 is a plain square), and its change per second. */
-        duty: number;
-        dutySweep: number;
-        /** Pitch multiplier applied after `arpeggioTime` seconds (1 or a time of 0: none). Coins and power-ups use it. */
-        arpeggio: number;
-        arpeggioTime: number;
-        /** Restarts the pitch sweep every this many seconds (0: never). */
-        repeat: number;
-        /** Low-pass cutoff in Hz (0: off). */
-        lowpass: number;
-        /** 0–1. */
-        volume: number;
-        /** Noise seed. */
-        seed: number;
+declare module "messier/engine/animatedFields" {
+    import type { GameObject } from "messier/engine/scene";
+    /** A resolved field: where it lives and how to read and write it as numbers (at most 4: arrays longer than that aren't fields). */
+    export interface FieldBinding {
+        /** The object holding the value (a component, a material, the GameObject for `active`); identifies the field with `key`. */
+        readonly holder: object;
+        readonly key: string;
+        /** Floats per value: 1 for numbers and booleans, the length for arrays. */
+        readonly width: number;
+        /** Booleans: sampled and blended as 0 / 1, written as value ≥ 0.5. */
+        readonly stepped: boolean;
+        read(out: Float32Array, offset: number): void;
+        write(values: ArrayLike<number>, offset: number): void;
     }
-    export const SFX_DEFAULTS: Readonly<SfxParams>;
-    /** Ready-made effects. Use one as is, or spread it and change a field: `{ ...SFX_PRESETS.laser, frequency: 900 }`. */
-    export const SFX_PRESETS: {
-        coin: Readonly<SfxParams>;
-        laser: Readonly<SfxParams>;
-        explosion: Readonly<SfxParams>;
-        hit: Readonly<SfxParams>;
-        jump: Readonly<SfxParams>;
-        powerup: Readonly<SfxParams>;
-        blip: Readonly<SfxParams>;
-        select: Readonly<SfxParams>;
-        thump: Readonly<SfxParams>;
-        /** A seamless one-second loop: an engine or machine drone. */
-        hum: Readonly<SfxParams>;
-    };
-    export type SfxPresetName = keyof typeof SFX_PRESETS;
-    /** The parameters as the number list a clip ref stores. */
-    export function packSfx(p: Readonly<SfxParams>): number[];
-    /** Reads a packed list; missing or invalid entries keep their defaults. */
-    export function unpackSfx(values: readonly number[]): SfxParams;
-    /** Renders mono samples at `sampleRate`. */
-    export function renderSfx(params: Readonly<SfxParams>, sampleRate?: number): Float32Array<ArrayBuffer>;
-    /** A variation of `params`: every number nudged by up to ±`amount` (a fraction), deterministic for a seed. */
-    export function mutateSfx(params: Readonly<SfxParams>, seed: number, amount?: number): SfxParams;
-}
-declare module "messier/engine/audioClip" {
-    import { type SfxParams } from "messier/engine/sfx";
+    export const TRANSFORM_PROPERTIES: readonly ["position", "rotation", "scale"];
+    /** Whether a channel property is one of the transform's (sampled with their fixed widths, rotations by slerp). */
+    export const isTransformProperty: (p: string) => p is (typeof TRANSFORM_PROPERTIES)[number];
     /**
-     * Where a clip comes from, so a saved scene can rebuild it: the sound file of an imported project asset, or the
-     * synthesizer parameters (`packSfx`) of a generated effect.
+     * The field `property` names on `obj`, or null when it has no such component or field, or the field isn't a number,
+     * a boolean or an array of numbers. Transform properties aren't fields (the animator handles them itself).
      */
-    export type ClipRef = {
-        asset: string;
-        index: number;
-    } | {
-        sfx: number[];
-    };
-    /** A sound: sample data (one or two channels) at a sample rate. Clips are immutable, so objects share them freely. */
-    export class AudioClip {
-        /** Source of the clip, or null when it was made at runtime from raw samples and can't be saved. */
-        ref: ClipRef | null;
-        /** The Web Audio buffer, created on first play. */
-        _buffer: AudioBuffer | null;
+    export function bindField(obj: GameObject, property: string): FieldBinding | null;
+}
+declare module "messier/engine/animation" {
+    import type { ResourceRef } from "messier/engine/mesh";
+    import type { GameObject } from "messier/engine/scene";
+    import type { Transform } from "messier/engine/transform";
+    export type AnimatedProperty = 'position' | 'rotation' | 'scale';
+    export type Interpolation = 'linear' | 'step' | 'cubic';
+    export interface AnimationChannel {
+        /** Path from the animator's object to the animated one ('' is the animator's own object). */
+        path: string;
+        /**
+         * 'position', 'rotation' or 'scale' (an AnimatedProperty), or a field: 'active', '<component>.<field>' such as
+         * 'light.intensity' or 'material.baseColor', or '<behaviour or script name>.<parameter>' (see animatedFields.ts).
+         */
+        property: string;
+        interpolation: Interpolation;
+        /** Key times in seconds, ascending. */
+        times: Float32Array;
+        /**
+         * The values per key: 3 for position and scale, 4 for rotations, a field's width for fields. Cubic keys hold an
+         * in-tangent, the value and an out-tangent, in that order.
+         */
+        values: Float32Array;
+    }
+    /** A named time in a clip, for gotoAndPlay() / gotoAndStop(). */
+    export interface AnimationLabel {
+        name: string;
+        time: number;
+    }
+    /** A name the animator emits (and calls as a method of its object's behaviours) when its playhead passes `time`. */
+    export interface AnimationEvent {
+        time: number;
+        name: string;
+        arg?: number | string;
+    }
+    export interface AnimationClipOptions {
+        labels?: AnimationLabel[];
+        events?: AnimationEvent[];
+        frameRate?: number;
+    }
+    /** Floats per key value of a channel. */
+    export function channelWidth(c: AnimationChannel): number;
+    export class AnimationClip {
         readonly name: string;
-        readonly channels: readonly Float32Array<ArrayBuffer>[];
-        readonly sampleRate: number;
-        constructor(name: string, channels: Float32Array<ArrayBuffer>[], sampleRate: number);
-        /** Length in seconds. */
-        get duration(): number;
-        /**
-         * A synthesized sound effect (see `SFX_PRESETS`). The same parameters give the same clip instance, so calling this
-         * every time a sound plays is cheap.
-         */
-        static synth(params: Readonly<SfxParams> | readonly number[], name?: string): AudioClip;
-        /** The synthesizer parameters of a clip made by `synth()`, or null for other clips. */
-        get sfx(): SfxParams | null;
-        /** Copies a decoded Web Audio buffer. */
-        static fromAudioBuffer(buffer: AudioBuffer, name: string): AudioClip;
+        readonly channels: AnimationChannel[];
+        /** Sorted by time. */
+        readonly labels: AnimationLabel[];
+        /** Sorted by time. */
+        readonly events: AnimationEvent[];
+        /** Frames per second the timeline editor shows and snaps to; playback isn't tied to it. */
+        readonly frameRate: number;
+        /** Seconds: the last key of any channel, or the last label or event if one comes later. */
+        readonly duration: number;
+        /** The n-th animation of an imported model (see tagAssetResources), an .anim asset (index 0), or null when built at runtime. */
+        ref: ResourceRef | null;
+        constructor(name: string, channels: AnimationChannel[], options?: AnimationClipOptions);
+        /** A label's time, or null. */
+        labelTime(name: string): number | null;
+        /** The transform each transform channel animates, from `root`; null where a path doesn't resolve (and for fields). */
+        bind(root: GameObject): (Transform | null)[];
+        /** Poses `targets` (from bind()) as the clip has them at `time` (seconds, clamped to the clip). Transforms only. */
+        sample(time: number, targets: readonly (Transform | null)[]): void;
     }
+    /** The value of `channel` at `time` (clamped to its keys), written into `out` (which must hold channelWidth() values). */
+    export function sampleChannel(channel: AnimationChannel, time: number, out?: number[]): number[];
 }
-declare module "messier/engine/audio" {
-    import type { AudioClip } from "messier/engine/audioClip";
-    import type { Camera } from "messier/engine/camera";
-    import type { Component } from "messier/engine/component";
-    import type { Scene } from "messier/engine/scene";
-    import type { Vec3 } from "messier/engine/math";
-    /** Options for `audio.play()`. */
-    export interface PlayOptions {
-        /** 0 and up (1 = as recorded). */
-        volume?: number;
-        /** Playback speed: 2 is an octave up and twice as fast. */
-        pitch?: number;
-        loop?: boolean;
-        /** World position: the sound is panned and fades with distance from the listener (and follows `owner`, if given). Omit for a 2D sound. */
-        position?: Readonly<Vec3>;
-        /** Positional sounds: full volume up to this distance... */
-        minDistance?: number;
-        /** ...fading to silence at this one. */
-        maxDistance?: number;
-        /**
-         * The component the sound belongs to (an AudioSource). A positional sound follows its object, and the sound stops
-         * when the component stops being live in the active, running scene (disabled, destroyed, or its scene unloaded).
-         */
-        owner?: Component;
-    }
-    /** One playing sound. */
-    export class AudioVoice {
-        /** Set when the sound finished or was stopped. */
-        ended: boolean;
-        readonly owner: Component | null;
-        readonly loop: boolean;
-        readonly startedAt: number;
-        readonly _node: AudioBufferSourceNode;
-        readonly _gain: GainNode;
-        readonly _panner: PannerNode | null;
-        constructor(node: AudioBufferSourceNode, gain: GainNode, panner: PannerNode | null, owner: Component | null, loop: boolean, startedAt: number);
-        get playing(): boolean;
-        set volume(v: number);
-        set pitch(v: number);
-        stop(): void;
-        _setPosition(p: Readonly<Vec3>): void;
-    }
-    /**
-     * Sound output, through the Web Audio API. Browsers only let a page start audio after the user interacted with it,
-     * and the engine never listens to the page itself: the host (the editor, or a built game) calls `resume()` from
-     * its key and pointer handlers. Until then, and wherever there is no Web Audio (Node), `play()` does nothing and
-     * returns null. `Engine.step` calls `update()` every frame to move the listener with the camera being rendered.
-     */
-    export class AudioSystem {
-        private ctx;
-        private master;
-        private readonly voices;
-        private volume;
-        private mute;
-        /** Whether this environment has Web Audio at all. */
-        get supported(): boolean;
-        /** True once the context exists and runs (after the first user interaction): sounds are audible. */
-        get ready(): boolean;
-        /** The Web Audio context, once `resume()` created it. */
-        get context(): AudioContext | null;
-        get masterVolume(): number;
-        set masterVolume(v: number);
-        get muted(): boolean;
-        set muted(v: boolean);
-        /** Sounds playing now. */
-        get activeVoices(): number;
-        /** Creates or resumes the audio context. Call it from a user gesture (key or pointer event). */
-        resume(): void;
-        /** Decodes a sound file (wav, mp3, ogg…). Works before `resume()`; fails where there is no Web Audio. */
-        decode(data: ArrayBuffer): Promise<AudioBuffer>;
-        /** Plays a clip once (or looping). Returns null when audio isn't running yet or the clip is empty. */
-        play(clip: AudioClip, options?: PlayOptions): AudioVoice | null;
-        /** Stops every sound. */
-        stopAll(): void;
-        /**
-         * Per frame: places the listener at `view`, moves positional sounds with their owners, and stops sounds whose owner
-         * left the running `scene`.
-         */
-        update(scene: Scene, view: Camera): void;
-        private prune;
-        private applyVolume;
-    }
-    /** The engine's sound output. */
-    export const audio: AudioSystem;
+declare module "messier/engine/data" {
+    export type Json = Record<string, unknown>;
+    export function isObject(v: unknown): v is Json;
+    /** Copies `keys` from `src` onto `target` when the value has the same type as the target's current one (numbers must be finite). */
+    export function assignKnown<T extends object>(target: T, src: unknown, keys: readonly (keyof T & string)[]): T;
+    /** Plain-data copy of `keys` (arrays are copied). */
+    export function pickData<T extends object>(src: T, keys: readonly (keyof T & string)[]): Json;
 }
-declare module "messier/engine/audioSource" {
-    import { type AudioVoice } from "messier/engine/audio";
-    import type { AudioClip } from "messier/engine/audioClip";
+declare module "messier/engine/animator" {
+    import { type AnimationClip } from "messier/engine/animation";
     import { Component } from "messier/engine/component";
     import type { Scene } from "messier/engine/scene";
-    /** Fields saved with a scene (the clip is saved as a ref). Keep in sync with clone(). */
-    export const AUDIO_SOURCE_FIELDS: readonly ["volume", "pitch", "loop", "playOnStart", "spatial", "minDistance", "maxDistance"];
-    type AudioSourceInit = Partial<Pick<AudioSource, (typeof AUDIO_SOURCE_FIELDS)[number] | 'clip'>>;
-    /**
-     * Plays a clip from its object. Sounds only play while the scene runs (Play in the editor, or a built game), and stop
-     * when the source is disabled, its object is deactivated or destroyed, or another scene loads. A `spatial` source is
-     * heard from where its object is, relative to the camera being rendered.
-     */
-    export class AudioSource extends Component {
-        clip: AudioClip | null;
-        /** 0 and up. */
-        volume: number;
-        /** Playback speed: 2 is an octave up. */
-        pitch: number;
-        loop: boolean;
-        /** Plays whenever the source becomes live in a running scene: when Play starts, or when its object is activated. */
-        playOnStart: boolean;
-        /** Positional: panned and fading with distance. Off: the same everywhere (music, UI sounds). */
-        spatial: boolean;
-        /** Spatial: full volume up to this distance, fading to silence at maxDistance. */
-        minDistance: number;
-        maxDistance: number;
-        _voice: AudioVoice | null;
-        _autoplayed: boolean;
-        constructor(init?: AudioSourceInit);
-        /** Whether the source's own sound (from play()) is playing. One-shots don't count. */
-        get isPlaying(): boolean;
-        /** Plays the clip from the start, replacing what play() started before. */
-        play(): void;
-        stop(): void;
-        /** Plays a clip (default: this source's) once over whatever is playing; several can overlap: shots, footsteps, impacts. */
-        playOneShot(clip?: AudioClip | null, volumeScale?: number): void;
-        _start(clip: AudioClip, volumeScale: number, loop: boolean): AudioVoice | null;
+    import { Signal } from "messier/engine/signal";
+    export const ANIMATOR_PARAMETER_TYPES: readonly ["float", "int", "bool", "trigger"];
+    export type AnimatorParameterType = (typeof ANIMATOR_PARAMETER_TYPES)[number];
+    /** A value the state machine's conditions, blend trees and speeds read; scripts set it (setFloat, setTrigger…). */
+    export interface AnimatorParameter {
+        name: string;
+        type: AnimatorParameterType;
+        /** The value before anything sets it (0 or false when omitted). */
+        default?: number | boolean;
+    }
+    /** One clip of a blend tree, at the parameter value where it plays alone. */
+    export interface BlendMotion {
+        clip: string;
+        threshold: number;
+    }
+    export interface AnimatorState {
+        name: string;
+        /** The clip it plays, by name. */
+        clip?: string;
+        /**
+         * Or a 1D blend tree, which takes the clip's place: the clips on either side of the parameter's value, weighted by
+         * how close it is to each threshold (clamped to the ends).
+         */
+        blend?: {
+            parameter: string;
+            motions: BlendMotion[];
+        };
+        /** Playback speed (1 when omitted), times the animator's speed. */
+        speed?: number;
+        /** A float parameter that multiplies the speed. */
+        speedParameter?: string;
+        /** Starts over at the end (the default); otherwise it holds its last pose. */
+        loop?: boolean;
+    }
+    export const CONDITION_MODES: readonly ["if", "ifNot", "greater", "less", "equals", "notEquals"];
+    export type ConditionMode = (typeof CONDITION_MODES)[number];
+    /** `if` / `ifNot`: the bool or trigger is set or not; the others compare a number parameter with `value`. */
+    export interface AnimatorCondition {
+        parameter: string;
+        mode: ConditionMode;
+        value?: number;
+    }
+    export interface AnimatorTransition {
+        /** The state it leaves, or '*' for any state (but never into the state that's already playing). */
+        from: string;
+        to: string;
+        /** Crossfade time in seconds (0.25 when omitted; 0 cuts). */
+        duration?: number;
+        /**
+         * When `from` may leave: once its normalized time reaches this (1 is its end; looping states pass it every loop).
+         * Omitted: whenever the conditions hold, so a transition needs conditions, an exit time or both.
+         */
+        exitTime?: number;
+        /** All must hold. Triggers they test are reset when it fires. */
+        conditions?: AnimatorCondition[];
+    }
+    export const LAYER_BLENDINGS: readonly ["override", "additive"];
+    export type LayerBlending = (typeof LAYER_BLENDINGS)[number];
+    export interface AnimatorLayer {
+        name: string;
+        /** How much it covers the layers below, 0…1 (1 when omitted). The base layer (the first) always covers fully. */
+        weight?: number;
+        /** Additive layers add each clip's change from its first frame onto the layers below. */
+        blending?: LayerBlending;
+        /** Paths from the animator's object; each includes everything under it. Empty or omitted: every object. */
+        mask?: string[];
+        /** The state it starts in (the first when omitted). */
+        defaultState?: string;
+        states: AnimatorState[];
+        transitions?: AnimatorTransition[];
+    }
+    /** Fields saved with a scene (the clips are saved as refs, the parameters and layers as they are). */
+    export const ANIMATOR_FIELDS: readonly ["clip", "speed", "loop", "playOnStart"];
+    type AnimatorInit = Partial<Pick<Animator, (typeof ANIMATOR_FIELDS)[number] | 'clips' | 'parameters' | 'layers'>>;
+    /** What a layer is playing: stateInfo()'s answer. */
+    export interface AnimatorStateInfo {
+        name: string;
+        /** Seconds into the state (within the current loop). */
+        time: number;
+        /** Loops completed plus the fraction of this one. */
+        normalizedTime: number;
+        /** Seconds the state lasts (a blend tree's: its clips' lengths, weighted). */
+        duration: number;
     }
     /**
-     * Per frame, for the active scene: starts `playOnStart` sources each time they become live (enabled, active, in the
-     * running scene) once audio runs, so a looping sound that was due before the first user interaction still starts.
-     * Also applies volume and pitch changes to playing sounds.
+     * Plays animation clips on its object and the objects under it. Clips only play while the scene runs (Play in the
+     * editor, or a built game). Imported models with animations get one on their root, with every clip of the file.
+     *
+     * Without `layers` it plays one clip at a time (`play`, `crossFade`). With layers, each runs a state machine: states
+     * play clips or blend trees, and transitions move between them as the `parameters` change.
      */
-    export function updateAudioSources(scene: Scene): void;
+    export class Animator extends Component {
+        clips: AnimationClip[];
+        /** The clip playOnStart plays when the base layer has no states, by name ('' or a missing name: the first). */
+        clip: string;
+        /** Playback speed: 2 is twice as fast, negative plays backwards, 0 holds the pose. */
+        speed: number;
+        /** Whether clips played by name (not states) start over at the end; otherwise they hold their last pose and stop. */
+        loop: boolean;
+        /**
+         * Whenever the animator becomes live in a running scene (when Play starts, or when its object is activated):
+         * every layer enters its default state, or without states the base layer plays `clip`.
+         */
+        playOnStart: boolean;
+        parameters: AnimatorParameter[];
+        /** The first is the base layer. */
+        layers: AnimatorLayer[];
+        /**
+         * Emitted when a playhead passes one of its clip's events (after the pose is written), with the event's name and
+         * argument. The animator also calls the method of that name, if any, on its object's live behaviours and scripts.
+         */
+        readonly animationEvent: Signal<[name: string, arg: string | number | undefined, clip: AnimationClip]>;
+        /** Emitted when a layer's state that doesn't loop reaches its end (its start, playing backwards). */
+        readonly finished: Signal<[state: string, layer: number]>;
+        _autoplayed: boolean;
+        private _paused;
+        private _dirty;
+        private _previewing;
+        private _previewClip;
+        private _layers;
+        private readonly _values;
+        private readonly _triggers;
+        private readonly _bindings;
+        private _version;
+        private _slots;
+        private _slotPaths;
+        private readonly _slotIndex;
+        private _rest;
+        private _fields;
+        private readonly _fieldIndex;
+        private _fieldRest;
+        private _fpose;
+        private _facc;
+        private _fwsum;
+        private _ftouched;
+        private _fcovered;
+        private _pose;
+        private _acc;
+        private _wsum;
+        private _touched;
+        private _covered;
+        constructor(init?: AnimatorInit);
+        /** The clip the base layer is playing (or last played; a blend tree's heaviest), or null. */
+        get current(): AnimationClip | null;
+        /** The base layer is playing something that hasn't reached its end, and the animator isn't paused. */
+        get isPlaying(): boolean;
+        /** Paused by pause() or gotoAndStop(): the playheads hold until resume(), play() or gotoAndPlay(). */
+        get paused(): boolean;
+        /** Seconds into the base layer's state. Setting it seeks: the pose follows at the next update. */
+        get time(): number;
+        set time(t: number);
+        /** A clip of this animator by name, or null. */
+        getClip(name: string): AnimationClip | null;
+        /**
+         * Plays a state of the layer, or a clip by name, from `time` seconds, cutting from whatever played. With no name: the
+         * layer's default state, or for a base layer without states `clip` (or the first clip). Returns false, changing
+         * nothing, when there's nothing of that name.
+         */
+        play(name?: string, time?: number, layer?: number): boolean;
+        /** Like play(), but blends from what the layer is playing into it over `duration` seconds. */
+        crossFade(name: string, duration?: number, layer?: number): boolean;
+        /**
+         * Jumps the base layer to a label of its clip, or to a time in seconds, and plays on from there. With `name`, plays
+         * that state or clip first (and looks the label up in it). Returns false, changing nothing, when there's no such
+         * label, state or clip.
+         */
+        gotoAndPlay(at: string | number, name?: string): boolean;
+        /** Like gotoAndPlay(), but holds there: the pose is the one at that time, and the animator is paused. */
+        gotoAndStop(at: string | number, name?: string): boolean;
+        /** Holds every layer's playheads and crossfades where they are. */
+        pause(): void;
+        /** Plays on from where pause() or gotoAndStop() held. */
+        resume(): void;
+        /** Stops every layer; the objects keep the pose they're in. */
+        stop(): void;
+        /** What a layer plays now (the state it's fading into, during a crossfade), or null. */
+        stateInfo(layer?: number): AnimatorStateInfo | null;
+        /** The index of a layer by name, or -1. */
+        layerIndex(name: string): number;
+        setFloat(name: string, value: number): void;
+        setInt(name: string, value: number): void;
+        setBool(name: string, value: boolean): void;
+        /** Sets a trigger: it stays set until a transition that tests it fires, or resetTrigger(). */
+        setTrigger(name: string): void;
+        resetTrigger(name: string): void;
+        getFloat(name: string): number;
+        getInt(name: string): number;
+        getBool(name: string): boolean;
+        /** Poses the objects as the layers have them now. */
+        sample(): void;
+        /**
+         * Poses the objects as `clip` (by name, or a clip of its own) has them at `time` seconds, over their pose when the
+         * preview began, without running the scene and without events. For the editor: endPreview() puts everything back.
+         * What a preview wrote is what the objects show, so call endPreview() before saving the scene.
+         */
+        preview(clip: string | AnimationClip, time: number): boolean;
+        /** Whether preview() is posing the objects. */
+        get previewing(): boolean;
+        /** Ends a preview: every object and field it animated gets back the value it had before the preview began. */
+        endPreview(): void;
+        /**
+         * Writes back what every animated transform and field had when first bound, and forgets it, so the next binding
+         * captures the objects as they are then.
+         */
+        private _restoreRest;
+        /** Copies the parameters and layers too, so a copy's state machine can change on its own. */
+        clone(): Animator;
+        _sync(): void;
+        /** playOnStart: every layer with states enters its default state; a base layer without them plays `clip`. */
+        _start(): boolean;
+        /** Moves every layer's playheads and crossfades on by `dt` seconds (times speed), takes transitions and applies the pose. */
+        _advance(dt: number): void;
+        /** Collects the events of `p`'s heaviest clip that its playhead passed since `start` (normalized, loops included). */
+        private _passEvents;
+        /** Emits an event and calls the method of its name on the object's live behaviours (not one Behaviour itself has). */
+        private _dispatch;
+        private _goto;
+        private _top;
+        private _enter;
+        private _loops;
+        private _seek;
+        private _step;
+        /** The clips a playback poses with and their weights (a blend tree's add up to 1; missing clips are left out). */
+        private _motions;
+        private _duration;
+        private _value;
+        /** Takes the first transition of the layer that may fire now; true when one did. */
+        private _transition;
+        private _holds;
+        /** Binds every clip that any layer plays (again after reparenting: paths may now lead elsewhere). */
+        private _bindAll;
+        /** Each channel's slot: a transform slot (≥ 0), a field slot f as −2 − f, or −1 where it doesn't resolve. */
+        private _bind;
+        private _bindFieldSlot;
+        private _evaluate;
+    }
+    /**
+     * Updates the animators of `scene` by `dt` seconds while it runs: starts `playOnStart` animators that just became
+     * live, then advances every live one.
+     */
+    export function updateAnimators(scene: Scene, dt: number): void;
+    export function readAnimatorParameters(raw: unknown, warn: (message: string) => void): AnimatorParameter[];
+    export function readAnimatorLayers(raw: unknown, warn: (message: string) => void): AnimatorLayer[];
+}
+declare module "messier/engine/sceneFormat" {
+    import { type Json } from "messier/engine/data";
+    export const SCENE_FORMAT = "messier-scene";
+    export const PREFAB_FORMAT = "messier-prefab";
+    /** Version of scene and prefab files. Bump it, with a migration, for changes that old readers would misread. */
+    export const SCENE_VERSION = 3;
+    /** Calls `fn` for every object of a scene or prefab document: top-level ones, children, objects added to instances. */
+    export function forEachObject(doc: Json, fn: (obj: Json) => void): void;
+    /**
+     * `data` as a current-version document of `format` ('messier-scene' or 'messier-prefab'): itself when it is current,
+     * else an upgraded copy. Throws when it isn't such a document or was saved by a newer version. `what` names it in
+     * errors ('scene', 'prefab').
+     */
+    export function upgradeDocument(data: unknown, format: string, what: string): Json;
 }
 declare module "messier/engine/serialize" {
     import { GameObject, type Scene } from "messier/engine/scene";
     import { type Texture } from "messier/engine/material";
-    import { type AnimationClip } from "messier/engine/animation";
+    import type { AnimationClip } from "messier/engine/animation";
     import type { AudioClip, ClipRef } from "messier/engine/audioClip";
     import type { Mesh, ResourceRef } from "messier/engine/mesh";
     import { type Quat, type Vec3 } from "messier/engine/math";
@@ -1711,7 +1966,7 @@ declare module "messier/engine/serialize" {
         text2d?: Json;
         /** AudioSource fields plus `clip` (a ClipRef). */
         audioSource?: Json;
-        /** Animator fields plus `clips` (refs to imported models' animations). */
+        /** Animator fields plus `clips` (refs to imported models' animations) and, with a state machine, `parameters` and `layers`. */
         animator?: Json;
         behaviours?: BehaviourData[];
         children?: NodeData[];
@@ -2246,6 +2501,21 @@ declare module "messier/engine/mesh" {
     }
     /** Area-weighted smooth vertex normals. */
     export function computeNormals(positions: ArrayLike<number>, indices: ArrayLike<number>): Float32Array;
+}
+declare module "messier/engine/animFile" {
+    import { AnimationClip } from "messier/engine/animation";
+    export const ANIM_EXTENSION = ".anim";
+    export const ANIM_FORMAT = "messier-animation";
+    export const ANIM_VERSION = 1;
+    export const isAnimFile: (name: string) => boolean;
+    /** The file text of a clip. Number lists stay on one line, so a diff shows which keys changed. */
+    export function encodeAnimationClip(clip: AnimationClip): string;
+    /**
+     * The clip in an .anim file's bytes or text. `name` is used when the file has none (its file name, say). Throws when
+     * it isn't an .anim file or was saved by a newer Messier; channels, labels and events that don't make sense are
+     * skipped with a warning.
+     */
+    export function readAnimationClip(data: Uint8Array | string, name: string, warn?: (message: string) => void): AnimationClip;
 }
 declare module "messier/engine/input" {
     /** Built-in axes: WASD and the arrow keys. `vertical` is positive for W / Up. */
@@ -3402,7 +3672,7 @@ declare module "messier/engine/projectFolder" {
             modified: number;
         } | null>;
     }
-    export type AssetKind = 'model' | 'image' | 'sound' | 'prefab' | 'other';
+    export type AssetKind = 'model' | 'image' | 'sound' | 'prefab' | 'animation' | 'other';
     export function assetKind(path: string): AssetKind;
     export const joinPath: (...parts: string[]) => string;
     export const dirName: (path: string) => string;
@@ -3500,6 +3770,9 @@ declare module "messier/engine/index" {
     export * from "messier/engine/meshRenderer";
     export * from "messier/engine/skin";
     export * from "messier/engine/animation";
+    export * from "messier/engine/animatedFields";
+    export * from "messier/engine/animFile";
+    export * from "messier/engine/animator";
     export * from "messier/engine/scene";
     export * from "messier/engine/camera";
     export * from "messier/engine/behaviours";
