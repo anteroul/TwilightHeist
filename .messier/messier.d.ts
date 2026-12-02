@@ -570,8 +570,6 @@ declare module "messier/engine/physics" {
         /** World-space force and torque accumulated until the next step. */
         force: Vec3;
         torque: Vec3;
-        /** Simulation bookkeeping: time spent below the sleep thresholds. */
-        sleepTime: number;
         /** Pose seen by the last step. A mismatch means something else moved the object. */
         lastPosition: Vec3 | null;
         lastRotation: Quat | null;
@@ -601,18 +599,27 @@ declare module "messier/engine/physics" {
     export function worldCollider(obj: GameObject): WorldCollider | null;
     /** World-space corners of a box collider, ordered like boxCorners(). */
     export function colliderCorners(c: WorldCollider): Vec3[];
+    /**
+     * Loads the physics engine (Rapier's WebAssembly). `Engine.create()` awaits it; code that steps scenes with rigid
+     * bodies without an Engine (tests, tools) must await it first. Safe to call more than once.
+     */
+    export function initPhysics(): Promise<void>;
     export class PhysicsWorld {
         gravity: Vec3;
-        /** Solver iterations per step. More = stiffer stacks. */
+        /** Solver iterations per step. More = stiffer stacks and joints. */
         iterations: number;
-        /** Contacts in the last step (for stats). */
+        /** Contact pairs touching after the last step (for stats). */
         contactCount: number;
-        private cache;
-        private bodyCount;
-        /** Forgets cached contacts and wakes every body. Called when Play starts. */
+        private _world;
+        private readonly _links;
+        /** Starts over from the scene's transforms (Play, or a scene becoming active): every body is rebuilt, awake. */
         reset(scene: Scene): void;
+        /** Frees the simulation (it holds WebAssembly memory). The next step builds it again. */
+        dispose(): void;
         /** Advances the simulation by one fixed step of `h` seconds (Scene.fixedUpdate calls it). */
         step(scene: Scene, h: number): void;
+        /** Brings one body up to date with its component and transform. True when a static body was moved. */
+        private sync;
     }
 }
 declare module "messier/engine/typescript" {
@@ -2387,7 +2394,7 @@ declare module "messier/engine/scene" {
         /**
          * Starts or stops running behaviours. Starting wakes every live behaviour (awake, then onEnable; start comes before
          * its first update). Stopping runs onDisable and onDestroy and forgets lifecycle state, so the next start begins
-         * with awake again.
+         * with awake again, and frees the physics simulation.
          */
         setRunning(running: boolean): void;
         /** One fixed step: start pending behaviours, fixedUpdate, then physics. */
